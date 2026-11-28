@@ -68,12 +68,26 @@ const frame = () => [0, [[], [], [], [0, 0]]];
   {
     // The whole bug in one assertion. Two client ticks arrive between server ticks; the drain consumes
     // both. Under the old accounting that funded ONE send and the other was lost.
+    // With inputPlayback off (the backlog drained at once), both are consumed in one server tick.
+    S.set('inputPlayback', false, 'test');
     const s = mkSession();
     s.inputQueue.push({ clientTick: 1, frames: [frame()] });
     s.inputQueue.push({ clientTick: 2, frames: [frame()] });
     srv.processBufferedTick(s, 100, new Map());
     ok('draining two client ticks earns two credits', (s._sendCredit || 0) === 2,
       `${s._sendCredit} — one per client tick consumed`);
+    // With inputPlayback on (the default, as official), one client tick is played per server tick:
+    // the second is consumed — and funds its send — on the next server tick.
+    S.set('inputPlayback', true, 'test');
+    const p = mkSession();
+    p.inputQueue.push({ clientTick: 1, frames: [frame()] });
+    p.inputQueue.push({ clientTick: 2, frames: [frame()] });
+    srv.processBufferedTick(p, 100, new Map());
+    ok('playback consumes one client tick per server tick', (p._sendCredit || 0) === 1 && p.inputQueue.length === 1,
+      `credit ${p._sendCredit}, queue ${p.inputQueue.length}`);
+    srv.processBufferedTick(p, 101, new Map());
+    ok('and the next one on the next server tick', (p._sendCredit || 0) === 2 && p.inputQueue.length === 0,
+      `credit ${p._sendCredit}, queue ${p.inputQueue.length}`);
   }
 
   console.log('\n── one tick of input funds exactly one send ──');
