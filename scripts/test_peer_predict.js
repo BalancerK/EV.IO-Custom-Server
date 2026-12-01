@@ -67,7 +67,7 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
   {
     // Section 1 left the test client's clock paused while the queue played out, which a real
     // client never does; start the clock estimate afresh.
-    delete s._ppOffset; delete s._ppLatestCt;
+    delete s._ppBuckets; delete s._ppLatestCt;
     push([0]); step();                                  // holding forward, queue now empty
     const here = pos(s);
     // the player's clock moves on 4 ticks with nothing arriving
@@ -89,12 +89,26 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
     for (let i = 0; i < 5; i++) { push([0]); step(); }
     const shown = [];
     for (let i = 0; i < 4; i++) { shown.push(srv.predictPeerPosition(s, tick) || pos(s)); step(); }   // gap: nothing arrives
-    for (let i = 0; i < 4; i++) push([0]);                                                            // the burst
+    for (let i = 0; i < 5; i++) push([0]);   // the burst: the 4 held-up ticks plus this tick's own input
     shown.push(srv.predictPeerPosition(s, tick) || pos(s)); step();
     push([0]); shown.push(srv.predictPeerPosition(s, tick) || pos(s)); step();
     const steps = shown.slice(1).map((p, i) => dist(p, shown[i]));
     ok('every shown step is about one tick of running', steps.every((d) => d > 0.3 && d < 0.6),
       steps.map((d) => d.toFixed(2)).join(' '));
+  }
+
+  console.log('\n── a client clock that slows down is followed (syncMode "adaptive") ──');
+  {
+    // The server can lengthen the client's tick period. Here the client sends one tick every 1.25
+    // server ticks with nothing held up: input is never late, so no guessing should build up. An
+    // all-time maximum of the offset stayed high and showed the player ~150 ms ahead (VPS bug).
+    const c = { sessionId: 'clk' };
+    let cct = 0, late = 0, n = 0;
+    for (let g = 2000; g < 2400; g++) {
+      if (g % 5 !== 4) { cct++; srv.notePeerPredictArrival(c, cct, g); }   // 4 client ticks per 5 server ticks
+      if (g >= 2100) { late = Math.max(late, Math.round(g + srv.peerPredictClockOffset(c, g) - c._ppLatestCt)); n++; }
+    }
+    ok('the clock estimate follows a slower client (no phantom lateness)', late <= 1, `max late ${late} ticks over ${n}`);
   }
 
   console.log('\n── a correction is eased, not jumped ──');
