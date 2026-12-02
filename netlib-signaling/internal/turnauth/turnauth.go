@@ -17,11 +17,16 @@ import "context"
 // Credentials mirrors cloudflare.Credentials field-for-field (that package
 // keeps a type alias to this one — see its credentials.go) so existing
 // callers and JSON field names are untouched.
+//
+// URLs goes out as "url" and is a LIST: the netlib client copies it straight
+// into RTCIceServer.urls (`s.urls = credentials.url`), which accepts a string
+// or an array. A list lets a client fall back from TURN over UDP to TCP or TLS
+// on 443 when a network blocks UDP — Cloudflare offers six such addresses.
 type Credentials struct {
-	URL        string `json:"url"`
-	Username   string `json:"username"`
-	Credential string `json:"credential"`
-	Lifetime   int    `json:"lifetime"`
+	URLs       []string `json:"url"`
+	Username   string   `json:"username"`
+	Credential string   `json:"credential"`
+	Lifetime   int      `json:"lifetime"`
 }
 
 // Provider is anything that can hand out TURN credentials on demand. Run is

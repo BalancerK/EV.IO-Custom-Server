@@ -83,7 +83,8 @@ func (c *CredentialsClient) GetCredentials(ctx context.Context) (*Credentials, e
 func (c *CredentialsClient) fetchCredentials(ctx context.Context) (*Credentials, error) {
 	lifetime := c.lifetime / time.Second
 
-	url := "https://rtc.live.cloudflare.com/v1/turn/keys/" + c.appID + "/credentials/generate"
+	// generate-ice-servers, not the older generate: it returns every relay address (see response).
+	url := "https://rtc.live.cloudflare.com/v1/turn/keys/" + c.appID + "/credentials/generate-ice-servers"
 	body := strings.NewReader(fmt.Sprintf(`{"ttl":%d}`, lifetime))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
 	if err != nil {
@@ -108,10 +109,14 @@ func (c *CredentialsClient) fetchCredentials(ctx context.Context) (*Credentials,
 		return nil, fmt.Errorf("failed to decode Cloudflare response: %w", err)
 	}
 
+	urls, username, credential := response.relay()
+	if len(urls) == 0 {
+		return nil, errors.New("cloudflare returned no TURN server")
+	}
 	return &Credentials{
-		URL:        response.URL(),
-		Username:   response.ICEServers.Userid,
-		Credential: response.ICEServers.Credential,
+		URLs:       urls,
+		Username:   username,
+		Credential: credential,
 		Lifetime:   int(lifetime),
 	}, nil
 }
