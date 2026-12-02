@@ -11315,6 +11315,9 @@ function getStatus() {
     tickScheduler: TICK_SCHEDULER,
     playerCount: players.length,
     swordOnly: SWORD_ONLY,
+    // WebRTC lobby players join through, and how often it has been re-hosted after losing signaling.
+    netlibLobby: (_live.netlib && _live.netlib.lobbyCode) || null,
+    netlibRestarts: (_live.netlib && _live.netlib.restarts) || 0,
     // Round state for the dashboard: seconds remaining (negative = intermission).
     round: match.round,
     map: bpw.activeMapName,
