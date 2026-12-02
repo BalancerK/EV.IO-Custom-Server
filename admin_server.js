@@ -224,7 +224,7 @@ function startAdminServer(game) {
       if (req.method === 'GET' && path === '/api/settings') {
         // persistence rides along so the UI can say whether a change will survive a restart — a
         // read-only /opt/evio would otherwise lose every edit silently.
-        return json(res, 200, { settings: S.list(), persistence: S.persistenceStatus() });
+        return json(res, 200, { settings: S.list(), groups: S.UI_GROUPS, modes: S.UI_MODES, persistence: S.persistenceStatus() });
       }
       if (req.method === 'GET' && path === '/api/log') {
         return json(res, 200, { log: S.changeLog() });
@@ -556,6 +556,34 @@ const PAGE = `<!doctype html>
     .setting input[type=number], .setting input[type=text], .setting select { width:100%; max-width:220px; }
   }
 
+  /* ── Game mode card ───────────────────────────────────────────────────────
+     Segmented picker: one button per mode, the live one filled. The chosen mode's own settings
+     sit directly underneath, so "pick a mode, tune it" is one place. */
+  .modePick { display:flex; flex-wrap:wrap; gap:var(--s1); }
+  .modePick button { min-height:36px; padding:8px 14px; font-size:13px; border-radius:999px; }
+  .modePick button[aria-checked="true"] { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .modePick button[aria-checked="true"]:hover { color:#fff; filter:brightness(1.08); }
+  #modeSettings .setting { padding-left:var(--s3); }
+  #modeSettings .empty { padding:14px var(--s3) 18px; text-align:left; }
+  .groupDesc { font-weight:400; font-size:12px; color:var(--dim); margin-left:10px; }
+  /* The group title takes the free space, so the arrow / title / count read left-to-right. */
+  .cat > summary > span:first-of-type { flex:1; min-width:0; }
+  /* Settings get the whole width: one long list, not half a page next to nothing. */
+  section[data-panel="settings"] { grid-column:1/-1; }
+  /* Descriptions are reference text: two lines until the row is hovered or focused. */
+  .setting .desc { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .setting:hover .desc, .setting:focus-within .desc { display:block; }
+  /* On/off settings read as switches: a 36x20 track with a 14px knob, accent when on. */
+  .setting .ctl input[type=checkbox] { appearance:none; -webkit-appearance:none; width:36px; height:20px;
+    margin:0; border-radius:999px; background:var(--line2); position:relative; cursor:pointer;
+    transition:background .15s; flex:none; }
+  .setting .ctl input[type=checkbox]::before { content:''; position:absolute; top:3px; left:3px;
+    width:14px; height:14px; border-radius:50%; background:#fff; transition:transform .15s; }
+  .setting .ctl input[type=checkbox]:checked { background:var(--accent); }
+  .setting .ctl input[type=checkbox]:checked::before { transform:translateX(16px); }
+  /* Env var names are for operators; shown with "show advanced". */
+  body:not(.adv) .setting .env { display:none; }
+
   /* ── Toasts ─────────────────────────────────────────────────────────────── */
   .toast { position:fixed; right:var(--s3); bottom:var(--s3); z-index:20; display:flex;
            flex-direction:column; gap:var(--s1); max-width:min(360px, calc(100vw - 2*var(--s3))); }
@@ -589,11 +617,11 @@ const PAGE = `<!doctype html>
 </header>
 
 <nav id="tabs" role="tablist" aria-label="Dashboard sections">
-  <button role="tab" data-tab="overview" aria-selected="true">📊 Overview</button>
-  <button role="tab" data-tab="players"  aria-selected="false">👥 Players</button>
-  <button role="tab" data-tab="controls" aria-selected="false">🎛️ Controls</button>
-  <button role="tab" data-tab="map"      aria-selected="false">🗺️ Map</button>
-  <button role="tab" data-tab="settings" aria-selected="false">⚙️ Settings</button>
+  <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+  <button role="tab" data-tab="players"  aria-selected="false">Players</button>
+  <button role="tab" data-tab="controls" aria-selected="false">Controls</button>
+  <button role="tab" data-tab="map"      aria-selected="false">Map</button>
+  <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
   <span class="navSpacer"></span>
   <span class="muted navHint">press <kbd>1</kbd>–<kbd>5</kbd></span>
 </nav>
@@ -626,6 +654,15 @@ const PAGE = `<!doctype html>
       <code>https://ev.io/?evioCustom=1&amp;server=ws://127.0.0.1:8080</code></div>
   </section>
 
+  <section data-panel="controls" class="modeCard">
+    <h2>Game mode <span class="muted">players rejoin to pick up a new mode</span></h2>
+    <div class="body">
+      <div class="modePick" id="modePick" role="radiogroup" aria-label="Game mode"></div>
+      <p class="muted note" id="modeDesc"></p>
+    </div>
+    <div id="modeSettings"></div>
+  </section>
+
   <section data-panel="controls">
     <h2>Announce <span class="muted">say something to everyone in game chat</span></h2>
     <div class="body">
@@ -635,10 +672,10 @@ const PAGE = `<!doctype html>
         <button id="announceSend" class="primary">Send</button>
       </div>
       <div class="chipRow" id="announceQuick">
-        <button class="chip" data-msg="Round starting — good luck!">🏁 Round starting</button>
-        <button class="chip" data-msg="Server restarting shortly.">🔧 Restarting soon</button>
-        <button class="chip" data-msg="Switching map — hold on.">🗺️ Map change</button>
-        <button class="chip" data-msg="gg!">👏 gg</button>
+        <button class="chip" data-msg="Round starting — good luck!">Round starting</button>
+        <button class="chip" data-msg="Server restarting shortly.">Restarting soon</button>
+        <button class="chip" data-msg="Switching map — hold on.">Map change</button>
+        <button class="chip" data-msg="gg!">gg</button>
       </div>
       <p class="muted note">Announcements are HTML-escaped before they are sent. The client renders
         chat with <code>innerHTML</code>, so this is what stops a message becoming script injection
@@ -650,18 +687,18 @@ const PAGE = `<!doctype html>
     <h2>Match <span class="muted" id="matchInfo"></span></h2>
     <div class="body">
       <div class="chipRow">
-        <button data-srv="restartround">🔄 Restart round</button>
-        <button data-srv="endround">⏭️ End round now</button>
-        <button data-srv="addtime" data-arg="1200">➕ 1 min</button>
-        <button data-srv="addtime" data-arg="-1200">➖ 1 min</button>
+        <button data-srv="restartround">Restart round</button>
+        <button data-srv="endround">End round now</button>
+        <button data-srv="addtime" data-arg="1200">+1 min</button>
+        <button data-srv="addtime" data-arg="-1200">−1 min</button>
       </div>
       <h3>Everyone</h3>
       <div class="chipRow">
-        <button data-srv="healall">💚 Heal all</button>
-        <button data-srv="respawnall">♻️ Respawn all</button>
-        <button data-srv="gather">🧲 Gather all</button>
-        <button data-srv="slapall" data-arg="18" class="fun">👋 Slap all</button>
-        <button data-srv="killall" class="danger">💀 Kill all</button>
+        <button data-srv="healall">Heal all</button>
+        <button data-srv="respawnall">Respawn all</button>
+        <button data-srv="gather">Gather all</button>
+        <button data-srv="slapall" data-arg="18" class="fun">Slap all</button>
+        <button data-srv="killall" class="danger">Kill all</button>
       </div>
       <p class="muted note">“Gather” pulls everyone to spawn 0 in a ring so they do not land inside
         one another. “Slap” is the grenade impulse path, so the client reconciles it as ordinary
@@ -710,6 +747,7 @@ const PAGE = `<!doctype html>
       <input id="settingFilter" type="search" placeholder="Filter settings — name, key, or description…"
              autocomplete="off" spellcheck="false">
       <label><input type="checkbox" id="changedOnly"> changed only</label>
+      <label title="Netcode, hit detection, connection limits and other rarely needed knobs"><input type="checkbox" id="showAdvanced"> show advanced</label>
       <span class="muted" id="settingCount"></span>
     </div>
     <div id="settings"></div>
@@ -760,6 +798,8 @@ const PAGE = `<!doctype html>
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var settingsCache = [];
+  var settingGroups = [];
+  var settingModes = [];
   var openCats = {};
 
   function toast(msg, isErr) {
@@ -884,9 +924,12 @@ const PAGE = `<!doctype html>
     $('uptime').textContent = fmtUptime(st.uptimeMs);
     $('wsUrl').textContent = st.listening || '';
     $('mapPill').textContent = st.map || '–';
-    $('roundPill').textContent = st.round + ' · ' + st.roundPhase + ' · ' + st.roundSecondsLeft + 's';
-    $('modePill').textContent = (st.swordOnly ? 'sword-only' : 'all weapons')
-      + ' · ' + st.tickModel + ' · echo ' + st.echoLagTicks;
+    // Survival runs without a clock (999999 ticks): say so instead of a five-digit countdown.
+    var secs = st.roundSecondsLeft;
+    $('roundPill').textContent = st.round + ' · ' + st.roundPhase
+      + (secs > 20000 ? ' · no limit' : ' · ' + Math.max(0, Math.round(secs)) + 's');
+    var ml = settingModes.filter(function (m) { return m.id === st.gameMode; })[0];
+    $('modePill').textContent = ml ? ml.label : (st.gameMode || '–');
 
     // ── Netcode health ────────────────────────────────────────────────────
     // Three faults here were each invisible for weeks, so surface them permanently rather than
@@ -1117,7 +1160,7 @@ const PAGE = `<!doctype html>
         // textContent throughout — preset text is ours, but building DOM by string concatenation is
         // how an injection bug eventually arrives.
         var t = document.createElement('span'); t.className = 'pTitle';
-        t.textContent = (p.emoji ? p.emoji + '  ' : '') + p.label;
+        t.textContent = p.label;
         var d2 = document.createElement('span'); d2.className = 'pDesc';
         d2.textContent = p.desc + ' (' + p.keys + ' settings)';
         b.appendChild(t); b.appendChild(d2);
@@ -1139,13 +1182,71 @@ const PAGE = `<!doctype html>
 
   // ── Settings ────────────────────────────────────────────────────────────
   function loadSettings() {
-    var fi = $('settingFilter'), co = $('changedOnly');
+    var fi = $('settingFilter'), co = $('changedOnly'), adv = $('showAdvanced');
     if (fi && !fi._wired) { fi._wired = 1; fi.addEventListener('input', renderSettings); }
     if (co && !co._wired) { co._wired = 1; co.addEventListener('change', renderSettings); }
+    if (adv && !adv._wired) {
+      adv._wired = 1;
+      try { adv.checked = localStorage.getItem('evioShowAdvanced') === '1'; } catch (e) {}
+      adv.addEventListener('change', function () {
+        try { localStorage.setItem('evioShowAdvanced', adv.checked ? '1' : '0'); } catch (e) {}
+        renderSettings(); renderModeCard();
+      });
+    }
     fetch('/api/settings').then(function (r) { return r.json(); }).then(function (d) {
       settingsCache = d.settings;
+      settingGroups = d.groups || [];
+      settingModes = d.modes || [];
       renderSettings();
+      renderModeCard();
     });
+  }
+  function showAdvanced() {
+    var on = !!(($('showAdvanced') || {}).checked);
+    document.body.classList.toggle('adv', on);
+    return on;
+  }
+  // Hidden settings are never listed; advanced ones only with "show advanced".
+  function tierVisible(s) { return s.tier !== 'hidden' && (s.tier !== 'advanced' || showAdvanced()); }
+
+  // ── Game mode card ──────────────────────────────────────────────────────
+  var MODE_DESC = {
+    deathmatch: 'Everyone for themselves. Kill regen on.',
+    team_deathmatch: 'Two teams, first to the kill target wins. Teammates cannot hurt each other; bots are dealt out evenly and reshuffled every round.',
+    swords: 'Swords only, no weapon pickups, deathmatch movement. Bots are sword bots.',
+    sniper_shotgun: 'Sniper Rifle and Shotgun with infinite ammo, plus the sword. No weapon pickups.',
+    survival: 'Co-op against escalating bot waves. No respawn: the run ends when the whole team is down.'
+  };
+  function renderModeCard() {
+    var pick = $('modePick'), box = $('modeSettings'), desc = $('modeDesc');
+    if (!pick || !box) return;
+    var gm = settingsCache.filter(function (s) { return s.key === 'gameMode'; })[0];
+    if (!gm) return;
+    var modes = settingModes.length ? settingModes : (gm.choices || []).map(function (c) { return { id: c, label: c }; });
+    modes = modes.filter(function (m) { return !gm.choices || gm.choices.indexOf(m.id) !== -1; });
+    pick.innerHTML = '';
+    modes.forEach(function (m) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', m.id === gm.value ? 'true' : 'false');
+      b.textContent = m.label;
+      b.onclick = function () { if (m.id !== gm.value) commit('gameMode', m.id, null); };
+      pick.appendChild(b);
+    });
+    if (desc) desc.textContent = MODE_DESC[gm.value] || '';
+    var own = settingsCache.filter(function (s) {
+      return s.modes && s.modes.indexOf(gm.value) !== -1 && tierVisible(s);
+    });
+    box.innerHTML = '';
+    if (!own.length) {
+      var e = document.createElement('div');
+      e.className = 'empty';
+      e.textContent = 'This mode has no settings of its own — the general ones apply.';
+      box.appendChild(e);
+      return;
+    }
+    own.forEach(function (s) { box.appendChild(settingRow(s)); });
   }
 
   function commit(key, value, el) {
@@ -1187,39 +1288,55 @@ const PAGE = `<!doctype html>
     return q.split(/\s+/).every(function (t) { return hay.indexOf(t) !== -1; });
   }
 
+  // Settings are grouped by the dashboard sections from settings_ui.js (not the raw registry
+  // category), hidden ones never appear, advanced ones need "show advanced", and a mode's own
+  // settings live in the Game mode card unless a search is looking for them.
   function renderSettings() {
     var q = (($('settingFilter') || {}).value || '').trim().toLowerCase();
     var onlyChanged = !!(($('changedOnly') || {}).checked);
-    var visible = settingsCache.filter(function (s) {
+    // gameMode itself is the Game mode card.
+    var shown = settingsCache.filter(function (s) { return s.key !== 'gameMode' && tierVisible(s) && (!s.modes || q); });
+    var visible = shown.filter(function (s) {
       return settingMatches(s, q) && (!onlyChanged || isChanged(s));
     });
     var cnt = $('settingCount');
     if (cnt) {
       cnt.textContent = (q || onlyChanged)
-        ? visible.length + ' / ' + settingsCache.length
-        : settingsCache.length + ' settings';
+        ? visible.length + ' / ' + shown.length
+        : shown.length + ' settings';
     }
-    var byCat = {};
-    visible.forEach(function (s) { (byCat[s.category] = byCat[s.category] || []).push(s); });
-    var order = ['Gameplay', 'Combat', 'Bots', 'Movement', 'Netcode', 'Grenades', 'Feedback', 'Protocol', 'Server', 'Debug'];
-    var cats = Object.keys(byCat).sort(function (a, b) {
+    var byGroup = {};
+    visible.forEach(function (s) { (byGroup[s.group] = byGroup[s.group] || []).push(s); });
+    var order = settingGroups.map(function (g) { return g.id; });
+    var groups = Object.keys(byGroup).sort(function (a, b) {
       var ia = order.indexOf(a), ib = order.indexOf(b);
       return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
     });
+    var meta = {};
+    settingGroups.forEach(function (g) { meta[g.id] = g; });
     var root = $('settings');
     root.innerHTML = '';
-    cats.forEach(function (cat) {
+    if (!groups.length) {
+      var e = document.createElement('div');
+      e.className = 'empty';
+      e.textContent = q ? 'No setting matches that search.' : 'Nothing to show.';
+      root.appendChild(e);
+      return;
+    }
+    groups.forEach(function (gid) {
       var det = document.createElement('details');
       det.className = 'cat';
-      if (openCats[cat] === undefined) openCats[cat] = (cat === 'Gameplay' || cat === 'Combat' || cat === 'Bots');
-      // While a filter is active every surviving category is opened — otherwise a match can sit
+      if (openCats[gid] === undefined) openCats[gid] = (gid === 'match' || gid === 'bots' || gid === 'damage');
+      // While a filter is active every surviving group is opened — otherwise a match can sit
       // hidden inside a collapsed group and the search looks broken.
-      det.open = (q || onlyChanged) ? true : openCats[cat];
-      det.addEventListener('toggle', function () { openCats[cat] = det.open; });
+      det.open = (q || onlyChanged) ? true : openCats[gid];
+      det.addEventListener('toggle', function () { openCats[gid] = det.open; });
       var sum = document.createElement('summary');
-      sum.innerHTML = '<span>' + cat + '</span><span class="count">' + byCat[cat].length + '</span>';
+      var g = meta[gid] || { label: gid, desc: '' };
+      sum.innerHTML = '<span>' + g.label + (g.desc ? '<span class="groupDesc">' + g.desc + '</span>' : '')
+        + '</span><span class="count">' + byGroup[gid].length + '</span>';
       det.appendChild(sum);
-      byCat[cat].forEach(function (s) { det.appendChild(settingRow(s)); });
+      byGroup[gid].forEach(function (s) { det.appendChild(settingRow(s)); });
       root.appendChild(det);
     });
   }

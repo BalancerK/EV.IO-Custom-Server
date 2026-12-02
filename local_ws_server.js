@@ -2144,7 +2144,7 @@ let PICKUP_ENABLED = S.define({
       + "dies, then it's cleared — it never becomes a permanent part of their loadout.",
 }, (v) => { PICKUP_ENABLED = v; });
 let PICKUP_BOT_ENABLED = S.define({
-  key: "botWeaponPickupsEnabled", env: "EVIO_BOT_WEAPON_PICKUPS", type: "bool", def: true,
+  key: "botWeaponPickupsEnabled", env: "EVIO_BOT_WEAPON_PICKUPS", type: "bool", def: false,
   category: "Bots", label: "Bots can pick up special weapons",
   desc: "OFF stops BOTS from taking Sniper/Shotgun/Rocket/SMG/Grenade Launcher pickups — real "
       + "players are completely unaffected either way. A point a bot walks past while this is off "
@@ -11989,6 +11989,7 @@ function getStatus() {
     draining: !!_live.draining,
     tickErrors: _live.tickErrors || 0,
     teamScores: isTeamMode() ? JSON.parse(JSON.stringify(match.teamScores || {})) : null,
+    gameMode: GAME_MODE,
     shotCompare: SHOT_COMPARE ? shotCompareSummary() : null,
     // Tick-budget health. tickOverruns rising is the earliest warning of overload — it climbs before
     // the measured tickRate visibly falls, because a few slow ticks are absorbed by the scheduler.
