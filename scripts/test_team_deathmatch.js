@@ -145,7 +145,7 @@ const count = (m, t) => teams(m).filter((x) => x === t).length;
     const body = srv.buildTickBody('k', 100, killer, null, null);
     const i280 = body.lastIndexOf(280), i296 = body.indexOf(296, i280);
     ok('team scores ride right after 280', i296 === i280 + 2, `280@${i280} 296@${i296}`);
-    ok('as 296,1,283,<kills>,284,<deaths>,285,<score>,296,2,…', body[i296 + 1] === 1 && body[i296 + 2] === 283 && body[i296 + 3] === 1 && body[i296 + 8] === 296 && body[i296 + 9] === 2,
+    ok('as 296,1,283,<kills>,284,<deaths>,285,<score>,286,<round wins>,296,2,…', body[i296 + 1] === 1 && body[i296 + 2] === 283 && body[i296 + 3] === 1 && body[body.indexOf(296, i296 + 1) + 1] === 2 && body.indexOf(286, i296) > i296,
       JSON.stringify(body.slice(i296, i296 + 16)));
     const i298 = body.indexOf(298, i280);
     ok('before 298 (the decoder needs them before 297/298)', i298 > i296 + 15);
