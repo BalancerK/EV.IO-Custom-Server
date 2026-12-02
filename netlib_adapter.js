@@ -266,6 +266,21 @@ function ensureWebRtcPolyfill() {
 // on the peer id rather than a shared residential IP for netlib connections specifically; see
 // NetlibPeerSocket's own comment for why this is an accepted Phase-1 simplification, not a
 // bypass of those checks.
+// SUPERVISED: the listener survives the signaling service going away. netlib reconnects a dropped
+// signaling socket by itself (the server recognises the returning peer by id + secret), but two
+// outcomes left this server with no lobby for good, still running, invisible to every player:
+//   - 'reconnect-failed': signaling had already forgotten us (down too long), so netlib CLOSES the
+//     whole Network;
+//   - 'failed': netlib gives up after ~42 reconnect attempts (roughly 45 s of outage).
+// Signaling unreachable at startup was the same story (the start promise rejected, nothing retried).
+// Each of those now tears the Network down and hosts a fresh lobby, retrying with backoff. After a
+// successful reconnect the lobby is looked up by code, and re-hosted if signaling lost it.
+// Players connected through a lost Network are disconnected (their peer connections close with it);
+// they rejoin the new lobby the way they found the first one.
+//
+// Returns a handle whose `network` and `lobbyCode` follow the CURRENT generation.
+const DEFAULT_RESTART_DELAYS_MS = [2000, 5000, 10000, 20000, 30000, 60000];
+
 async function startNetlibListener(opts) {
   const {
     gameId,
@@ -277,97 +292,172 @@ async function startNetlibListener(opts) {
     logError = console.error,
     // Test-map bytes by key (see the test-map transfer note above); defaults to map_loader.js's.
     testMapBytes = (key) => require('./map_loader').testMapBytes(key),
+    // Called with the new lobby code every time a lobby is (re-)hosted.
+    onLobby = () => {},
+    // For tests: a stand-in for netlib's Network, and quicker retries.
+    NetworkImpl,
+    restartDelaysMs = DEFAULT_RESTART_DELAYS_MS,
   } = opts || {};
 
   if (!gameId) throw new Error('startNetlibListener: gameId is required');
   if (!signalingUrl) throw new Error('startNetlibListener: signalingUrl is required');
   if (typeof onConnection !== 'function') throw new Error('startNetlibListener: onConnection is required');
 
-  ensureWebRtcPolyfill();
-
-  // eslint-disable-next-line global-require -- deferred until actually enabled, matching the
-  // rest of this codebase's `_maybeStart*` pattern for optional subsystems.
-  const { Network, DefaultRTCConfiguration } = require('./vendor/netlib.js');
-  const network = new Network(gameId, DefaultRTCConfiguration, signalingUrl);
-  network.dataChannels = RTC_DATA_CHANNELS;   // before any peer exists: channels are made per peer
-
-  const sockets = new Map(); // peer.id -> NetlibPeerSocket
-
-  function wrapPeer(peer) {
-    const label = `netlib:${peer.id}`;
-    const sock = new NetlibPeerSocket(network, peer, label);
-    sockets.set(peer.id, sock);
-    const fakeReq = { socket: { remoteAddress: label, remotePort: 0 }, headers: {} };
-    try {
-      onConnection(sock, fakeReq);
-    } catch (err) {
-      logError('[netlib] onConnection handler threw', err);
-      try { sock.close(1011, 'internal error'); } catch (_) {}
-    }
-    return sock;
+  let Network = NetworkImpl;
+  let DefaultRTCConfiguration = {};
+  if (!Network) {
+    ensureWebRtcPolyfill();
+    // eslint-disable-next-line global-require -- deferred until actually enabled, matching the
+    // rest of this codebase's `_maybeStart*` pattern for optional subsystems.
+    ({ Network, DefaultRTCConfiguration } = require('./vendor/netlib.js'));
   }
 
-  network.on('connected', (peer) => {
-    log(`[netlib] peer connected: ${peer.id}`);
-    wrapPeer(peer);
-  });
+  const state = { network: null, lobbyCode: null, stopped: false, generation: 0, attempt: 0, timer: null, restarts: 0 };
+  const sockets = new Map(); // peer.id -> NetlibPeerSocket (current generation)
 
-  network.on('disconnected', (peer) => {
-    const sock = sockets.get(peer.id);
-    sockets.delete(peer.id);
-    if (sock) sock._finishClose(1000, 'peer disconnected');
-  });
+  // One Network + lobby. Resolves once the lobby is up; rejects if this generation fails to start.
+  async function startGeneration() {
+    const gen = ++state.generation;
+    const network = new Network(gameId, DefaultRTCConfiguration, signalingUrl);
+    network.dataChannels = RTC_DATA_CHANNELS;   // before any peer exists: channels are made per peer
+    state.network = network;
+    const current = () => gen === state.generation && !state.stopped;
 
-  network.on('message', (peer, channel, data) => {
-    const sock = sockets.get(peer.id);
-    if (!sock) return; // message from a peer we never finished wrapping (or already closed)
-    if (data === PING_CONTROL_MESSAGE) {
-      try { network.send('reliable', peer.id, PONG_CONTROL_MESSAGE); } catch (_) {}
-      return;
-    }
-    if (data === PONG_CONTROL_MESSAGE) {
-      sock.isAlive = true;
-      sock.emit('pong');
-      return;
-    }
-    if (typeof data === 'string' && data.startsWith(TEST_MAP_REQ_PREFIX)) {
+    function wrapPeer(peer) {
+      const label = `netlib:${peer.id}`;
+      const sock = new NetlibPeerSocket(network, peer, label);
+      sockets.set(peer.id, sock);
+      const fakeReq = { socket: { remoteAddress: label, remotePort: 0 }, headers: {} };
       try {
-        answerTestMapRequest(data, testMapBytes, (msg) => network.send('reliable', peer.id, msg));
-      } catch (err) { logError('[netlib] test map request failed', err); }
-      return;
+        onConnection(sock, fakeReq);
+      } catch (err) {
+        logError('[netlib] onConnection handler threw', err);
+        try { sock.close(1011, 'internal error'); } catch (_) {}
+      }
+      return sock;
     }
-    // isBinary mirrors what `ws` itself reports: true for anything that isn't a plain string.
-    // Real WebRTC data channels always deliver non-string payloads as ArrayBuffer — never a
-    // Node Buffer — so this covers both this-process-is-the-Node-signaling-peer's own binary
-    // sends AND anything a browser peer ever sends.
-    const isBinary = typeof data !== 'string';
-    sock.emit('message', isBinary ? Buffer.from(data) : data, isBinary);
-  });
 
-  network.on('rtcerror', (err) => logError('[netlib] rtc error', err));
-  network.on('signalingerror', (err) => logError('[netlib] signaling error', err));
+    network.on('connected', (peer) => {
+      if (!current()) return;
+      log(`[netlib] peer connected: ${peer.id}`);
+      wrapPeer(peer);
+    });
 
-  await new Promise((resolve, reject) => {
-    const onReady = () => { network.off('failed', onFailed); resolve(); };
-    const onFailed = () => { network.off('ready', onReady); reject(new Error('netlib signaling failed')); };
-    network.once('ready', onReady);
-    network.once('failed', onFailed);
-  });
+    network.on('disconnected', (peer) => {
+      const sock = sockets.get(peer.id);
+      sockets.delete(peer.id);
+      if (sock) sock._finishClose(1000, 'peer disconnected');
+    });
 
-  log(`[netlib] ready, peer id = ${network.id}`);
+    network.on('message', (peer, channel, data) => {
+      const sock = sockets.get(peer.id);
+      if (!sock) return; // message from a peer we never finished wrapping (or already closed)
+      if (data === PING_CONTROL_MESSAGE) {
+        try { network.send('reliable', peer.id, PONG_CONTROL_MESSAGE); } catch (_) {}
+        return;
+      }
+      if (data === PONG_CONTROL_MESSAGE) {
+        sock.isAlive = true;
+        sock.emit('pong');
+        return;
+      }
+      if (typeof data === 'string' && data.startsWith(TEST_MAP_REQ_PREFIX)) {
+        try {
+          answerTestMapRequest(data, testMapBytes, (msg) => network.send('reliable', peer.id, msg));
+        } catch (err) { logError('[netlib] test map request failed', err); }
+        return;
+      }
+      // isBinary mirrors what `ws` itself reports: true for anything that isn't a plain string.
+      // Real WebRTC data channels always deliver non-string payloads as ArrayBuffer — never a
+      // Node Buffer — so this covers both this-process-is-the-Node-signaling-peer's own binary
+      // sends AND anything a browser peer ever sends.
+      const isBinary = typeof data !== 'string';
+      sock.emit('message', isBinary ? Buffer.from(data) : data, isBinary);
+    });
 
-  const lobbyCode = await joinOrCreateOwnLobby(network, { maxPlayers, hostName, log, logError });
-  log(`[netlib] hosting lobby ${lobbyCode} as the authoritative peer (id ${network.id})`);
+    network.on('rtcerror', (err) => logError('[netlib] rtc error', err));
+    network.on('signalingerror', (err) => logError('[netlib] signaling error', err));
 
-  return {
-    network,
-    lobbyCode,
+    await new Promise((resolve, reject) => {
+      const onReady = () => { network.off('failed', onFailed); resolve(); };
+      const onFailed = () => { network.off('ready', onReady); reject(new Error('netlib signaling failed')); };
+      network.once('ready', onReady);
+      network.once('failed', onFailed);
+    });
+    if (!current()) { try { network.close('superseded'); } catch (_) {} return; }
+
+    log(`[netlib] ready, peer id = ${network.id}`);
+
+    const lobbyCode = await joinOrCreateOwnLobby(network, { maxPlayers, hostName, log, logError });
+    if (!current()) { try { network.close('superseded'); } catch (_) {} return; }
+    state.lobbyCode = lobbyCode;
+    log(`[netlib] hosting lobby ${lobbyCode} as the authoritative peer (id ${network.id})`);
+    try { onLobby(lobbyCode); } catch (err) { logError('[netlib] onLobby handler threw', err); }
+
+    // From here on, losing the Network or the lobby means hosting a new one.
+    network.on('close', (reason) => { if (current()) scheduleRestart(`network closed (${reason || 'no reason'})`); });
+    network.on('failed', () => { if (current()) scheduleRestart('signaling gave up reconnecting'); });
+    network.on('signalingreconnected', async () => {
+      if (!current()) return;
+      log(`[netlib] signaling reconnected — checking lobby ${lobbyCode} still exists`);
+      try {
+        const found = await network.list({ code: lobbyCode }, {}, 1);
+        if (!current()) return;
+        if (Array.isArray(found) && found.some((l) => l && l.code === lobbyCode)) log(`[netlib] lobby ${lobbyCode} still listed`);
+        else scheduleRestart(`lobby ${lobbyCode} no longer listed after reconnect`);
+      } catch (err) {
+        logError('[netlib] lobby check after reconnect failed', err);
+      }
+    });
+    state.attempt = 0;
+  }
+
+  function closeGeneration(reason) {
+    const old = state.network;
+    for (const sock of sockets.values()) { try { sock._finishClose(1001, reason); } catch (_) {} }
+    sockets.clear();
+    if (old) {
+      try { old.close(reason); } catch (_) {}
+      try { if (old.signaling) old.signaling.close(); } catch (_) {}
+    }
+  }
+
+  function scheduleRestart(reason) {
+    if (state.stopped || state.timer) return;
+    state.generation++;              // everything from the old Network is now stale
+    closeGeneration(reason);
+    state.lobbyCode = null;
+    const delay = restartDelaysMs[Math.min(state.attempt, restartDelaysMs.length - 1)];
+    state.attempt++;
+    logError(`[netlib] ${reason} — hosting a new lobby in ${Math.round(delay / 1000)}s (attempt ${state.attempt})`);
+    state.timer = setTimeout(async () => {
+      state.timer = null;
+      if (state.stopped) return;
+      state.restarts++;
+      try { await startGeneration(); } catch (err) { scheduleRestart(`restart failed: ${err.message}`); }
+    }, delay);
+  }
+
+  const handle = {
+    get network() { return state.network; },
+    get lobbyCode() { return state.lobbyCode; },
+    get restarts() { return state.restarts; },
     close() {
+      state.stopped = true;
+      if (state.timer) { clearTimeout(state.timer); state.timer = null; }
       for (const sock of sockets.values()) { try { sock.close(1001, 'server shutting down'); } catch (_) {} }
       sockets.clear();
-      try { network.close(); } catch (_) {}
+      try { if (state.network) state.network.close(); } catch (_) {}
     },
   };
+
+  try {
+    await startGeneration();
+  } catch (err) {
+    // Signaling unreachable at startup: keep trying in the background instead of giving up.
+    scheduleRestart(`could not start (${err.message})`);
+  }
+  return handle;
 }
 
 // Always tries create() first — every call gets a fresh, server-assigned random code (there is
@@ -406,6 +496,7 @@ async function joinOrCreateOwnLobby(network, { maxPlayers, hostName, log, logErr
 
 module.exports = {
   startNetlibListener,
+  DEFAULT_RESTART_DELAYS_MS,
   NetlibPeerSocket,
   LOBBY_APP_MARKER,
   RTC_DATA_CHANNELS,
