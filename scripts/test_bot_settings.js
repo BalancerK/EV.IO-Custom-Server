@@ -313,7 +313,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     };
     const eye = { x: 0, y: 1, z: 0 };
 
-    ok('defaults to true (bots can kill each other unless turned off)', S.get('botFriendlyFire') === true);
+    ok('defaults to false (bots cannot hurt each other unless turned on)', S.get('botFriendlyFire') === false);
 
     S.set('botFriendlyFire', false, 'test');
 

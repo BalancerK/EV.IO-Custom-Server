@@ -91,34 +91,29 @@ function mkSession(id, x, y, z, overrides = {}) {
     ok('results are sorted nearest-first', visible.every((v, i) => i === 0 || v.dist >= visible[i - 1].dist));
   }
 
-  console.log('\n── difficulty curve shape: accuracy is LINEAR, other axes stay ease-out ──');
+  console.log('\n── difficulty curve shape: EXPONENTIAL skill (slow at low levels, steep at the top) ──');
   {
-    const c1 = botDifficulty.curveForLevel(1);
-    const c5 = botDifficulty.curveForLevel(5);
-    const c10 = botDifficulty.curveForLevel(10);
-    // Level-1 endpoint widened from 12° to 25° — 12° still landed close to a real hit too often at
-    // typical engagement ranges to read as a genuine beginner; see bot_difficulty.js's own comment.
-    ok('level 1 cone is 25deg (widened from the old 12deg — a low-level bot should be genuinely sloppy)',
-      Math.abs(c1.aimConeInitialDeg - 25) < 1e-9, String(c1.aimConeInitialDeg));
-    ok('level 10 cone is unchanged at 1.5deg (still reaches the sharpest point at the top)',
-      Math.abs(c10.aimConeInitialDeg - 1.5) < 1e-9, String(c10.aimConeInitialDeg));
-    // Straight line from 25 to 1.5 over t=(level-1)/9: at level 5, t=4/9.
-    const expectedLinear5 = 25 + (1.5 - 25) * (4 / 9);
-    ok('level 5 cone matches a PLAIN LINEAR interpolation, not ease-out',
-      Math.abs(c5.aimConeInitialDeg - expectedLinear5) < 1e-6,
-      `got=${c5.aimConeInitialDeg} expected=${expectedLinear5}`);
-    // The old ease-out value at level 5 was ~4.74deg — well below the linear midpoint on EITHER
-    // endpoint. Confirm the regression this was fixing stays fixed: level 5 must not be anywhere
-    // near that old figure.
-    ok('level 5 is meaningfully less accurate than the old ease-out curve made it (not ~4.7deg)',
-      c5.aimConeInitialDeg > 6, String(c5.aimConeInitialDeg));
-
-    // reactionMs is one of the axes that must STILL be ease-out (this fix was scoped to accuracy
-    // only) — confirm level 5 is well below the linear midpoint of 700/150, matching ease-out's
-    // faster-early shape rather than accidentally having gone linear too.
-    const linearMid = (700 + 150) / 2;
-    ok('reactionMs at level 5 is still ease-out shaped (below the linear midpoint), unaffected by the accuracy fix',
-      c5.reactionMs < linearMid, `got=${c5.reactionMs} linearMid=${linearMid}`);
+    const c = (l) => botDifficulty.curveForLevel(l);
+    const c1 = c(1), c5 = c(5), c10 = c(10);
+    ok('level 1 is genuinely sloppy: 40deg cone, 12deg floor, 1.6 s reaction',
+      Math.abs(c1.aimConeInitialDeg - 40) < 1e-9 && Math.abs(c1.aimConeFloorDeg - 12) < 1e-9 && Math.abs(c1.reactionMs - 1600) < 1e-9,
+      JSON.stringify([c1.aimConeInitialDeg, c1.aimConeFloorDeg, c1.reactionMs]));
+    ok('level 10 is unchanged at the top: 1.5deg cone, 0.5deg floor, 150 ms reaction',
+      Math.abs(c10.aimConeInitialDeg - 1.5) < 1e-9 && Math.abs(c10.aimConeFloorDeg - 0.5) < 1e-9 && Math.abs(c10.reactionMs - 150) < 1e-9);
+    // Exponential: every level step improves skill MORE than the previous step did.
+    const steps = []; for (let l = 1; l < 10; l++) steps.push(c(l + 1).skill - c(l).skill);
+    ok('each level step is a bigger skill jump than the one before (exponential)', steps.every((d, i) => i === 0 || d > steps[i - 1]),
+      steps.map((d) => d.toFixed(3)).join(','));
+    ok('level 5 sits well below the halfway skill point (low levels stay weak)', c5.skill < 0.3, String(c5.skill));
+    // The floor is per level: tracking a target for a long time no longer turns a low level into a
+    // sharpshooter (the old fixed 0.5deg floor did exactly that).
+    ok('a low level never aims better than its own floor (level 1 >= 12deg, level 5 >= 9deg)',
+      c1.aimConeFloorDeg >= 12 - 1e-9 && c5.aimConeFloorDeg >= 9);
+    ok('every axis improves monotonically from 1 to 10', [1, 2, 3, 4, 5, 6, 7, 8, 9].every((l) => {
+      const a = c(l), b = c(l + 1);
+      return b.aimConeInitialDeg < a.aimConeInitialDeg && b.aimConeFloorDeg < a.aimConeFloorDeg && b.reactionMs < a.reactionMs
+        && b.turnRateDegPerSec > a.turnRateDegPerSec && b.lockOnTauMs < a.lockOnTauMs;
+    }));
   }
 
   console.log('\n── difficulty curve: combat movement floor is not near-frozen at level 1 ──');
