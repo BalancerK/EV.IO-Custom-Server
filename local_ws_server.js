@@ -1794,6 +1794,11 @@ function serverShotSidSuffix(p, frames) {
   const per = p._simFrameViewTicks;
   const vt = (k >= 0 && Array.isArray(per) && Number.isFinite(per[k])) ? per[k] : p._simViewTick;
   p._shotTick = Number.isFinite(vt) ? vt : null;
+  // The two server ticks the client was drawing targets between when THIS frame fired — the shot's
+  // lag-comp rewind (see withLagComp). Taken from the played input, not the newest packet received.
+  const perPrev = p._simFramePrevViewTicks;
+  const pvt = (k >= 0 && Array.isArray(perPrev) && Number.isFinite(perPrev[k])) ? perPrev[k] : NaN;
+  p._fireViewTicks = Number.isFinite(vt) ? { curr: vt, prev: Number.isFinite(pvt) ? pvt : vt, ct: p._simClientTick } : null;
   return Number.isFinite(vt) ? `${pid}:${vt}` : null;
 }
 // The id for pellet `i` of the current shot: the server's when enabled and known, else the client's.
@@ -5111,9 +5116,15 @@ function updateBroadcastPosition(playerState, dtSeconds, capOverride, targetPos,
 function withLagComp(shooter, sessions, fn) {
   const ps = shooter._ps;
   const rewound = [];
-  // The two server ticks the shooter was interpolating between when it fired (from its input).
-  const currTick = (Number.isFinite(shooter._viewServerTick) ? shooter._viewServerTick : -1) - LAGCOMP_INTERP;
-  const prevTick = (Number.isFinite(shooter._viewPrevServerTick) ? shooter._viewPrevServerTick : currTick) - LAGCOMP_INTERP;
+  // The two server ticks the shooter was interpolating between when it fired. Taken from the input
+  // being PLAYED (the firing frame, see serverShotSidSuffix), not the newest packet received: with
+  // inputPlayback the played input is older than the newest by the queue depth, and rewinding to the
+  // newest packet's ticks put targets 1-2 ticks off from where the client saw them. Measured: 18 of
+  // 31 hits the client predicted on a laggy target were missed by the server, with the server's own
+  // ray agreeing with the client's to 0.04 deg. _viewServerTick (newest received) is the fallback.
+  const fv = shooter._fireViewTicks && shooter._fireViewTicks.ct === shooter._simClientTick ? shooter._fireViewTicks : null;
+  const currTick = (fv ? fv.curr : Number.isFinite(shooter._viewServerTick) ? shooter._viewServerTick : -1) - LAGCOMP_INTERP;
+  const prevTick = (fv ? fv.prev : Number.isFinite(shooter._viewPrevServerTick) ? shooter._viewPrevServerTick : currTick + LAGCOMP_INTERP) - LAGCOMP_INTERP;
   // The client rewinds peer capsules at the SAME render alpha it fired its own position from
   // (Qcw4fab uses `c`), so use the firing sub-frame's alpha when sub-frame parity is on.
   const alpha = (SUBFRAME_SHOT && Number.isFinite(shooter._fireAlpha)) ? shooter._fireAlpha : LAGCOMP_ALPHA;
@@ -5124,6 +5135,13 @@ function withLagComp(shooter, sessions, fn) {
       const tps = t._ps;
       if (!tps || !tps.Qdsukt4) continue;
       const snap = positionAtTickInterp(s, prevTick, currTick, alpha);
+      if (RAY_DEBUG && !s.isBot) {
+        const a = positionAtTick(s, prevTick), b = positionAtTick(s, currTick);
+        const f = (v) => (v ? `${v.tick}:${v.x.toFixed(3)},${v.y.toFixed(3)},${v.z.toFixed(3)}` : "-");
+        console.log(`[evio-lagcomp] shooter=${shooter._ownerSid} target=${s.sessionId} prevTick=${prevTick} currTick=${currTick} `
+          + `alpha=${alpha.toFixed(3)} histA=${f(a)} histB=${f(b)} snap=${snap ? `${snap.x.toFixed(3)},${snap.y.toFixed(3)},${snap.z.toFixed(3)}` : "-"} `
+          + `live=${tps.Qdsukt4.x.toFixed(3)},${tps.Qdsukt4.y.toFixed(3)},${tps.Qdsukt4.z.toFixed(3)} globalTick=${_live.globalTick}`);
+      }
       if (!snap) continue;
       rewound.push({ tps, x: tps.Qdsukt4.x, y: tps.Qdsukt4.y, z: tps.Qdsukt4.z });
       tps.Qdsukt4.x = snap.x; tps.Qdsukt4.y = snap.y; tps.Qdsukt4.z = snap.z;
@@ -5150,6 +5168,11 @@ function applyHit(shooter, sessions, hit, eye, shotSid) {
   for (const s of sessions.values()) {
     const t = s.accepted && s.playerState;
     if (t && t._ps && t._ps.Q7q6byi === hit.victimSid) { victim = t; break; }
+  }
+  if (RAY_DEBUG) {
+    const why = !victim ? "victim not found" : victim.deathStateTimer > 0 || victim.healthPoints <= 0 ? "victim already dead"
+      : (victim._ps && victim._ps.Qalaptp > 0) ? `spawn protected (${victim._ps.Qalaptp})` : victim._holdForPlay ? "victim held" : "ok";
+    console.log(`[evio-applyhit] shooter=${shooter._ownerSid} victim=${victim ? victim._ownerSid : hit.victimSid} ${why} globalTick=${_live.globalTick}`);
   }
   if (!victim || victim.deathStateTimer > 0 || victim.healthPoints <= 0) return;
   const baseDmg = WEAPON_DMG[shooter.equippedWeaponId];
@@ -7356,6 +7379,9 @@ function enqueueClientInput(session, decoded) {
       const vstNow = Number(decoded && decoded[2]);
       const fvstMerged = (q[q.length - 1].fvst || q[q.length - 1].frames.map(() => q[q.length - 1].vst))
         .concat(frames.map(() => vstNow));
+      const pvstNow = Number(decoded && decoded[0]);
+      const fpvstMerged = (q[q.length - 1].fpvst || q[q.length - 1].frames.map(() => NaN))
+        .concat(frames.map(() => pvstNow));
       // Bounded so a client that floods one tick index cannot grow this without limit; far above
       // any real frame rate (240fps is ~12 sub-frames per 50ms tick).
       q[q.length - 1] = {
@@ -7367,6 +7393,9 @@ function enqueueClientInput(session, decoded) {
         fvst: fvstMerged.length > MAX_SUBFRAMES_PER_TICK
           ? fvstMerged.slice(fvstMerged.length - MAX_SUBFRAMES_PER_TICK)
           : fvstMerged,
+        fpvst: fpvstMerged.length > MAX_SUBFRAMES_PER_TICK
+          ? fpvstMerged.slice(fpvstMerged.length - MAX_SUBFRAMES_PER_TICK)
+          : fpvstMerged,
       };
     }
     return;                                                    // stale / out of order
@@ -7388,6 +7417,10 @@ function enqueueClientInput(session, decoded) {
     // the server tick of the packet holding the frame that fired.
     fvst: (frames.length > MAX_SUBFRAMES_PER_TICK ? frames.slice(frames.length - MAX_SUBFRAMES_PER_TICK) : frames)
       .map(() => Number(decoded && decoded[2])),
+    // ...and the OLDER of the two server ticks it was interpolating between (previousServerTick):
+    // the pair the shot's lag-comp rewind must use (see withLagComp).
+    fpvst: (frames.length > MAX_SUBFRAMES_PER_TICK ? frames.slice(frames.length - MAX_SUBFRAMES_PER_TICK) : frames)
+      .map(() => Number(decoded && decoded[0])),
   });
   session._enqCount = (session._enqCount || 0) + 1;
   // See INPUT_QUEUE_MAX_TICKS: this bound is not just a memory guard, it is what keeps a stale
@@ -7627,6 +7660,7 @@ function processBufferedTick(session, globalTick, sessions) {
         playerState._simClientTick = batch.clientTick;
         playerState._simViewTick = batch.vst;
         playerState._simFrameViewTicks = batch.fvst || null;
+        playerState._simFramePrevViewTicks = batch.fpvst || null;
         preTickFire(playerState, batch.frames);
         _addSimSubTiming("preTickFire", Date.now() - _t0);
       }
@@ -13852,6 +13886,7 @@ module.exports = {
   recordPositionSnapshot,
   positionAtTick,
   positionAtTickInterp,
+  withLagComp,
   firingAlphaFromFrames,
   spawnBullet,
   buildBulletBlock,
