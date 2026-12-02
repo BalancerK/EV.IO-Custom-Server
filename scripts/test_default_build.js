@@ -62,7 +62,7 @@ console.log('\n── the join applies it to the physics ──');
 {
   const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'local_ws_server.js'), 'utf8');
   ok('a join without a build gets computeWeaponStats(DEFAULT_ABILITY_BUILD) and the build on the physics state',
-    /computeWeaponStats\(DEFAULT_ABILITY_BUILD\)\);[\s\S]{0,120}weaponStateArray = DEFAULT_ABILITY_BUILD\.slice\(\)/.test(src));
+    /(?:computeWeaponStats\(DEFAULT_ABILITY_BUILD\)\)|applyWeaponStats\([^,]+, DEFAULT_ABILITY_BUILD\));[\s\S]{0,120}weaponStateArray = DEFAULT_ABILITY_BUILD\.slice\(\)/.test(src));
 }
 
 console.log('\n' + '─'.repeat(60));
