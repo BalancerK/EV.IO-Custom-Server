@@ -70,6 +70,12 @@ const ops135 = (b) => { const o = []; for (let i = 0; i < b.length; i++) if (b[i
     // builder — it must carry the mode weapons too, or every joiner gets their loadout gun.
     const pkt = srv.buildStatePacket({ tick: 1, playerId: 'j', weaponId: 9, spawn: { x: 0, y: 0, z: 0, yaw: 0 } });
     ok('the join packet (buildStatePacket) has the same slots', ops135(pkt[2]).join() === '6,7,262', ops135(pkt[2]).join());
+    // The client re-sends its primary on join and on every loadout change; the delta that answers it
+    // must not hand the loadout gun back (it showed in the weapon bar, unequipable) — and removes it.
+    const d = srv.buildLoadoutDelta({ playerId: 'j', weaponId: 9, equippedWeaponId: 6 });
+    const removes = []; for (let i = 0; i < d.length; i++) if (d[i] === 135 && d[i + 1] === -1) removes.push(d[i + 2]);
+    ok('a loadout delta grants no primary slot', !ops135(d).includes(9), ops135(d).join());
+    ok('and removes one the client may already hold', removes.includes(9), JSON.stringify(removes));
   }
 
   console.log('\n── the set survives a death ──');

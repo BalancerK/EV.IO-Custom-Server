@@ -5,7 +5,7 @@ const path = require("path");
 const { WebSocketServer } = require("ws");
 const { encode, decode } = require("@msgpack/msgpack");
 const { encodeWire } = require("./wire_encode");
-const { buildStatePacket: _sbBuildStatePacket, buildFirstSpawnBody: _sbBuildFirstSpawnBody, buildLoadoutDelta } = require("./state_builder");
+const { buildStatePacket: _sbBuildStatePacket, buildFirstSpawnBody: _sbBuildFirstSpawnBody, buildLoadoutDelta: _sbBuildLoadoutDelta } = require("./state_builder");
 // Every join / re-bootstrap / peer-introduction body goes through here, so a mode with a fixed weapon
 // set (see MODE_LOADOUTS) describes it from the very first packet.
 function buildFirstSpawnBody(options = {}) {
@@ -17,6 +17,12 @@ function buildFirstSpawnBody(options = {}) {
 function buildStatePacket(options = {}) {
   const def = modeLoadoutDef();
   return _sbBuildStatePacket(def ? { ...options, modeWeapons: def.list, equippedWeaponId: def.equipped } : options);
+}
+// A loadout change (the client re-sends its primary on join and on every change) must not grant the
+// loadout gun in such a mode either — see buildLoadoutDelta's modeWeapons branch.
+function buildLoadoutDelta(options = {}) {
+  const def = modeLoadoutDef();
+  return _sbBuildLoadoutDelta(def ? { ...options, modeWeapons: def.list } : options);
 }
 const { computeWeaponStats, ABILITY_COST, ABILITY_TIMER, ABILITY_TABLES, DEFAULT_ABILITY_BUILD } = require("./ability_stats");
 
@@ -13965,6 +13971,7 @@ module.exports = {
   BOT_ENGAGE_DIST,
   buildFirstSpawnBody,
   buildStatePacket,
+  buildLoadoutDelta,
   buildTickBody,
   makeDeltaContext,
   commitDeltaContext,
