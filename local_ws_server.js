@@ -5,7 +5,19 @@ const path = require("path");
 const { WebSocketServer } = require("ws");
 const { encode, decode } = require("@msgpack/msgpack");
 const { encodeWire } = require("./wire_encode");
-const { buildStatePacket, buildFirstSpawnBody, buildLoadoutDelta } = require("./state_builder");
+const { buildStatePacket: _sbBuildStatePacket, buildFirstSpawnBody: _sbBuildFirstSpawnBody, buildLoadoutDelta } = require("./state_builder");
+// Every join / re-bootstrap / peer-introduction body goes through here, so a mode with a fixed weapon
+// set (see MODE_LOADOUTS) describes it from the very first packet.
+function buildFirstSpawnBody(options = {}) {
+  const def = modeLoadoutDef();
+  return _sbBuildFirstSpawnBody(def ? { ...options, modeWeapons: def.list, equippedWeaponId: def.equipped } : options);
+}
+// The join packet: state_builder builds its body with its OWN buildFirstSpawnBody, so the mode
+// weapons have to be injected here too (missing this left the loadout gun in every joiner's packet).
+function buildStatePacket(options = {}) {
+  const def = modeLoadoutDef();
+  return _sbBuildStatePacket(def ? { ...options, modeWeapons: def.list, equippedWeaponId: def.equipped } : options);
+}
 const { computeWeaponStats, ABILITY_COST, ABILITY_TIMER, ABILITY_TABLES, DEFAULT_ABILITY_BUILD } = require("./ability_stats");
 
 // The ability array (Q3i8qs3, opcode 93) is INDEXED BY ABILITY ID and the ids run 0..16 — so it needs
@@ -2230,6 +2242,7 @@ function _clearAllPickupWeapons(p) {
   if (!p) return;
   const carried = p.pickupAmmo ? Object.keys(p.pickupAmmo).map(Number) : [];
   p.weaponTiers = {};
+  p._pickupMagAmmo = {};   // a respawn starts every gun on a fresh clip, as the client does
   if (carried.length === 0) { p.pickupAmmo = {}; return; }
   const wasEquipped = carried.includes(p.equippedWeaponId);
   p.weaponList = (Array.isArray(p.weaponList) ? p.weaponList : []).filter((w) => !carried.includes(w));
@@ -2323,7 +2336,7 @@ function _grantPickupWeapon(p, nid, isBot, tier, session) {
 // points) against dozens of players — a handful of distance checks, far below the grenade/vision
 // scan cost already paid every tick — so this is unthrottled, unlike BOT_VISION_SCAN_INTERVAL.
 function processWeaponPickups(sessions, tick) {
-  if (!PICKUP_ENABLED) return;
+  if (!PICKUP_ENABLED || modeDisablesWeaponSpawns()) return;
   const pts = bpw.pickupPoints || [];
   if (pts.length !== _pickupState.length) _resetPickupState();   // first boot, or the map changed
   if (!pts.length) return;
@@ -2432,6 +2445,9 @@ function buildWeaponPickupBlock() {
 // an entry it is not told about (only 278,-1,i deletes one), so leaving it out keeps it as it was.
 const _pickupBlockCache = { tick: -1, block: null };
 function flushWeaponPickups(body, delta = null) {
+  // The client starts such a mode with no weapon spawn points at all; announcing ours would hand it
+  // pickups that do not exist officially.
+  if (modeDisablesWeaponSpawns()) return;
   const now = _live.globalTick || 0;
   if (_pickupBlockCache.tick !== now || !_pickupBlockCache.block) {
     _pickupBlockCache.tick = now;
@@ -2889,6 +2905,43 @@ function weaponSlotAmmo(playerState, nid, gunId = playerState._ammoGunId) {
 // gameModes[id].disableMapTeleporters from the client's mode table (bundle 1-7-1): true for survival
 // and survival_earn only. The client reads it in its movement step, so the server must match.
 const MODES_WITHOUT_MAP_TELEPORTERS = new Set(["survival", "survival_earn"]);
+// Modes with a fixed weapon set (client gameModes, bundle 1-7-1): playersSpawnWithNoGun drops the
+// loadout gun, spawnWithInfAmmoWeapons gives these with infinite reserve, and the sword is always
+// carried. The client equips the first non-sword weapon in ascending id (getDefaultEquippedWpnId).
+// disableAllWeaponSpawns leaves the map with no weapon pickups.
+//   sniper_shotgun: "Kill 'em all. With snipers and shotguns." — Sniper Rifle 6 + Shotgun 7.
+const MODE_LOADOUTS = {
+  sniper_shotgun: { weapons: [6, 7], disableAllWeaponSpawns: true },
+};
+function modeLoadoutDef() {
+  const m = MODE_LOADOUTS[GAME_MODE];
+  if (!m) return null;
+  const list = [...new Set([...m.weapons, SWORD_WEAPON_ID])].sort((a, b) => a - b);
+  const equipped = list.find((w) => w !== SWORD_WEAPON_ID);
+  return { list, equipped: equipped !== undefined ? equipped : SWORD_WEAPON_ID };
+}
+function modeDisablesWeaponSpawns() {
+  const m = MODE_LOADOUTS[GAME_MODE];
+  return !!(m && m.disableAllWeaponSpawns);
+}
+// Put a player (or bot) on the mode's weapon set if they are not on it already — at join, after a
+// loadout change, after a mode switch. Changes nothing for a player already on it, so it is safe to
+// call every tick. Returns true when it changed something.
+function enforceModeLoadout(p) {
+  const def = modeLoadoutDef();
+  if (!def || !p) return false;
+  const cur = Array.isArray(p.weaponList) ? p.weaponList : [];
+  if (cur.length === def.list.length && def.list.every((w, i) => cur[i] === w)) return false;
+  p.weaponList = def.list.slice();
+  p.pickupAmmo = {}; p._pickupMagAmmo = {}; p.weaponTiers = {};
+  p.backupWeaponId = p.equippedWeaponId;
+  p.equippedWeaponId = def.equipped;
+  p._ammoGunId = def.equipped;
+  p.gunAmmo = weaponClip(def.equipped, p);
+  p.reloadTicks = 0;
+  p.weaponSendCount = WEAPON_SEND_REPEAT_TICKS;
+  return true;
+}
 function modeDisablesMapTeleporters() {
   return MODES_WITHOUT_MAP_TELEPORTERS.has(GAME_MODE);
 }
@@ -5795,14 +5848,19 @@ function preTickFire(p, frames) {
   // there (clamped to the pool, in case something else drained it meanwhile), and only an actual
   // reload (below) tops it back up from the pool. Regular guns are untouched — they have no entry
   // in pickupAmmo, so they keep the original always-full-on-switch behaviour.
+  // EVERY gun keeps its own magazine across a switch, not only pickups: the client keeps a clip per
+  // weapon (weapons[id].clip) and never refills on a switch. With one primary + sword this never
+  // showed; with two guns (sniper_shotgun) a refill-on-switch put the server's magazine ahead of the
+  // client's. The memory is cleared on respawn (_clearAllPickupWeapons), when the client starts
+  // fresh clips too.
   if (isGun && p._ammoGunId !== p.equippedWeaponId) {
-    const isPickup = (nid) => p.pickupAmmo && Object.prototype.hasOwnProperty.call(p.pickupAmmo, nid);
-    if (isPickup(p._ammoGunId)) {
+    const isGunNid = (nid) => Number.isFinite(nid) && !WEAPON_MELEE[nid];
+    if (isGunNid(p._ammoGunId)) {
       if (!p._pickupMagAmmo) p._pickupMagAmmo = {};
       p._pickupMagAmmo[p._ammoGunId] = p.gunAmmo;
     }
     p._ammoGunId = p.equippedWeaponId;
-    if (isPickup(p.equippedWeaponId) && p._pickupMagAmmo
+    if (p._pickupMagAmmo
         && Object.prototype.hasOwnProperty.call(p._pickupMagAmmo, p.equippedWeaponId)) {
       p.gunAmmo = Math.max(0, Math.min(p._pickupMagAmmo[p.equippedWeaponId], weaponClip(p.equippedWeaponId, p)));
     } else {
@@ -6680,6 +6738,7 @@ function processDeathRespawn(sessions) {
   for (const s of sessions.values()) {
     const p = s.accepted && s.playerState;
     if (!p) continue;
+    enforceModeLoadout(p);   // no-op unless the mode has a fixed weapon set (MODE_LOADOUTS)
     // Fall death: kill an ALIVE player who has dropped below the kill plane. applyDamage routes it
     // through the same authoritative health/death path as combat (sets healthPoints=0 + deathStateTimer).
     if (p.deathStateTimer <= 0 && p.healthPoints > 0 && p.position && p.position.y < FALL_DEATH_Y) {
@@ -10664,10 +10723,12 @@ let SWORD_BOT_LEVEL = S.define({
 // applyDamage's gameMode branch. Everything below is additive: when gameMode is "deathmatch"
 // (the default), none of this runs and behavior is unchanged from before this section existed.
 let GAME_MODE = S.define({
-  key: "gameMode", env: "EVIO_GAME_MODE", type: "enum", choices: ["deathmatch", "survival"], def: "deathmatch",
+  key: "gameMode", env: "EVIO_GAME_MODE", type: "enum", choices: ["deathmatch", "survival", "sniper_shotgun"], def: "deathmatch",
   category: "Survival", label: "Game mode",
-  desc: "\"deathmatch\" (default, respawn-on-timer, PvP) or \"survival\" (co-op vs. escalating "
-      + "bot waves, no respawn, no PvP — see the other Survival settings for the wave curve). "
+  desc: "\"deathmatch\" (default, respawn-on-timer, PvP), \"survival\" (co-op vs. escalating "
+      + "bot waves, no respawn, no PvP — see the other Survival settings for the wave curve) or "
+      + "\"sniper_shotgun\" (deathmatch where everyone carries only a Sniper Rifle and a Shotgun with "
+      + "infinite ammo, plus the sword, and there are no weapon pickups). "
       + "Switching modes mid-session takes effect on the NEXT round (startNewRound resets the "
       + "wave clock and every player's out-state).",
 }, (v) => {
@@ -14111,6 +14172,10 @@ module.exports = {
   resolveLoadoutWeapon,
   processWeaponSwitch,
   modeDisablesMapTeleporters,
+  modeLoadoutDef,
+  weaponSlotAmmo,
+  enforceModeLoadout,
+  modeDisablesWeaponSpawns,
   // ammo / reload
   weaponClip,
   weaponReloadTicks,
