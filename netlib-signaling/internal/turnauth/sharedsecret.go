@@ -6,6 +6,7 @@ import (
 	"crypto/sha1" //nolint:gosec // required by the TURN REST API convention itself, not our choice
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -31,7 +32,8 @@ type SharedSecretProvider struct {
 }
 
 // NewSharedSecretProvider builds a provider for a self-hosted coturn.
-//   - url: the turn: URI clients should dial, e.g. "turn:your-vps:3478?transport=udp"
+//   - url: the turn: URI clients should dial, e.g. "turn:your-vps:3478?transport=udp";
+//     several may be given comma-separated (e.g. a ?transport=tcp one as a fallback)
 //   - secret: must exactly match turnserver.conf's static-auth-secret
 //   - lifetime: how long each issued credential remains valid for
 func NewSharedSecretProvider(url, secret string, lifetime time.Duration) *SharedSecretProvider {
@@ -39,6 +41,17 @@ func NewSharedSecretProvider(url, secret string, lifetime time.Duration) *Shared
 }
 
 func (p *SharedSecretProvider) Run(ctx context.Context) {}
+
+// splitURLs turns a comma-separated TURN_URL into the list sent to clients.
+func splitURLs(s string) []string {
+	var out []string
+	for _, u := range strings.Split(s, ",") {
+		if u = strings.TrimSpace(u); u != "" {
+			out = append(out, u)
+		}
+	}
+	return out
+}
 
 func (p *SharedSecretProvider) GetCredentials(ctx context.Context) (*Credentials, error) {
 	expiry := time.Now().Add(p.lifetime).Unix()
@@ -49,7 +62,7 @@ func (p *SharedSecretProvider) GetCredentials(ctx context.Context) (*Credentials
 	password := base64.StdEncoding.EncodeToString(mac.Sum(nil))
 
 	return &Credentials{
-		URL:        p.url,
+		URLs:       splitURLs(p.url),
 		Username:   username,
 		Credential: password,
 		Lifetime:   int(p.lifetime / time.Second),

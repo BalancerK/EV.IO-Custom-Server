@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha1" //nolint:gosec // matching the TURN REST API convention under test, not our choice
 	"encoding/base64"
+	"encoding/json"
 	"strconv"
 	"testing"
 	"time"
@@ -32,8 +33,8 @@ func TestSharedSecretProvider_GetCredentials(t *testing.T) {
 		t.Fatal("GetCredentials returned nil credentials with a nil error")
 	}
 
-	if creds.URL != url {
-		t.Errorf("URL = %q, want %q", creds.URL, url)
+	if len(creds.URLs) != 1 || creds.URLs[0] != url {
+		t.Errorf("URLs = %q, want [%q]", creds.URLs, url)
 	}
 	if creds.Lifetime != int(lifetime/time.Second) {
 		t.Errorf("Lifetime = %d, want %d", creds.Lifetime, int(lifetime/time.Second))
@@ -98,5 +99,28 @@ func TestNoopProvider(t *testing.T) {
 	}
 	if creds != nil {
 		t.Errorf("NoopProvider.GetCredentials returned non-nil credentials: %+v", creds)
+	}
+}
+
+func TestSharedSecretProviderURLList(t *testing.T) {
+	p := NewSharedSecretProvider(" turn:a:3478?transport=udp , turn:a:3478?transport=tcp ,", "s", time.Hour)
+	creds, err := p.GetCredentials(context.Background())
+	if err != nil {
+		t.Fatalf("GetCredentials returned an error: %v", err)
+	}
+	want := []string{"turn:a:3478?transport=udp", "turn:a:3478?transport=tcp"}
+	if len(creds.URLs) != 2 || creds.URLs[0] != want[0] || creds.URLs[1] != want[1] {
+		t.Fatalf("URLs = %q, want %q", creds.URLs, want)
+	}
+	raw, err := json.Marshal(creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back map[string]any
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatal(err)
+	}
+	if list, ok := back["url"].([]any); !ok || len(list) != 2 {
+		t.Errorf(`JSON "url" = %v, want a 2-element list (clients copy it into RTCIceServer.urls)`, back["url"])
 	}
 }
