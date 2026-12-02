@@ -48,7 +48,7 @@ const kill = (s) => { s.playerState.healthPoints = 0; s.playerState.deathStateTi
   let n = 0; while (M.gameMode === 3 && n < 1000) { srv.tickMatch(m); n++; }
   ok('then sub-round 1 of 1800 ticks', M.sub === 1 && M.timer === 1800 && n >= 298 && n <= 301, `sub ${M.sub} timer ${M.timer} n ${n}`);
   const att = [...m.values()].filter((s) => s.teamId === 2), def = [...m.values()].filter((s) => s.teamId === 1);
-  const carrier = m.get(M.bomb.carrier);
+  let carrier = m.get(M.bomb.carrier);
   ok('one attacker spawns holding the bomb', !!carrier && carrier.playerState.equippedWeaponId === 635 && M.bomb.carrier === carrier.playerId);
   {
     // the client's shot function refuses an isBomb weapon: holding fire only plants
@@ -61,7 +61,24 @@ const kill = (s) => { s.playerState.healthPoints = 0; s.playerState.deathStateTi
     ok('holding fire with the bomb is not a shot (the same input with the sword is)', swordFires && !cp._firingThisTick, `sword ${swordFires} bomb ${cp._firingThisTick}`);
   }
 
+  console.log('\n── bots never carry the bomb ──');
+  {
+    for (const s of att) s.isBot = true;
+    srv.sndResetBomb(m);
+    ok('with only bot attackers nobody carries the bomb', M.bomb.carrier === null && att.every((s) => !s.playerState.weaponList.includes(635)));
+    const bp = att[0].playerState.position;
+    M.bomb.pos = { x: bp.x, y: bp.y + 1, z: bp.z };
+    srv.tickMatch(m);
+    ok('a bot standing on a dropped bomb does not take it', M.bomb.carrier === null && M.bomb.pos !== null);
+    att[0].isBot = false;
+    srv.sndResetBomb(m);
+    ok('with one human attacker, the human gets it', M.bomb.carrier === att[0].playerId);
+    for (const s of att) s.isBot = false;
+    srv.sndResetBomb(m);
+  }
+
   console.log('\n── drop and pick up ──');
+  carrier = m.get(M.bomb.carrier);
   {
     // keep the other attacker off the carrier's spot: standing on the dropped bomb picks it up
     for (const o of att) if (o !== carrier) { o.playerState.position.x += 30; }
