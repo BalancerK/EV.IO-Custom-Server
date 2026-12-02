@@ -2886,6 +2886,13 @@ function weaponSlotAmmo(playerState, nid, gunId = playerState._ammoGunId) {
 //   - a switch happens only to a carried weapon that is not already equipped and has ammo or clip.
 // The order and the primary filter used to differ: the primary key also cycled through picked-up
 // specials, and next/previous followed the server's own list (primary first, then pick-ups).
+// gameModes[id].disableMapTeleporters from the client's mode table (bundle 1-7-1): true for survival
+// and survival_earn only. The client reads it in its movement step, so the server must match.
+const MODES_WITHOUT_MAP_TELEPORTERS = new Set(["survival", "survival_earn"]);
+function modeDisablesMapTeleporters() {
+  return MODES_WITHOUT_MAP_TELEPORTERS.has(GAME_MODE);
+}
+
 function processWeaponSwitch(playerState, heldSet, pressedSet) {
   const list = playerState.weaponList;
   if (!Array.isArray(list) || list.length < 2) return;
@@ -8010,7 +8017,12 @@ function _integrateWithExtractedPhysics(playerState, serverTick, explicitFrames)
     // check (bundle :34560); the order matters because g() clears Qgxywsl at its start, so a flag
     // raised before movement would be wiped. justTeleported is reconciler-compared, so a server
     // that skipped this would snap every player who walked through a portal.
-    teleport.applyMapTeleporters(ps, bpw.teleporters, serverTick, match.teleporterUseTicks);
+    // ...except in a mode whose config sets disableMapTeleporters (survival): the client's own
+    // movement step skips the portals there (`!0 !== x.disableMapTeleporters`), so a server that
+    // still teleported would snap anyone who walked into one back and forth.
+    if (!modeDisablesMapTeleporters()) {
+      teleport.applyMapTeleporters(ps, bpw.teleporters, serverTick, match.teleporterUseTicks);
+    }
 
     // Weapon switching uses the same merged held/pressed action sets as movement.
     processWeaponSwitch(playerState, curHeld, newlyPressed);
@@ -10804,11 +10816,10 @@ const SURVIVAL_MELEE_BOT_SKIN = {
 
 let SURVIVAL_MELEE_BOT_RATIO = S.define({
   key: "survivalMeleeBotRatio", env: "EVIO_SURVIVAL_MELEE_BOT_RATIO", type: "number", def: 0.8333, min: 0, max: 1, step: 0.05,
-  category: "Survival", label: "Melee bot ratio",
-  desc: "Fraction of each newly-spawned survival bot that's a zombie-skinned melee bot instead "
-      + "of a gun bot — per the user's own live observation, most of an official survival lobby "
-      + "is melee bots, so this defaults high (0.7) rather than the arbitrary 0.25 guessed before "
-      + "that feedback. Still not a reverse-engineered exact ratio.",
+  category: "Survival", label: "Zombie wave chance",
+  desc: "Chance that a wave is an ALL-zombie (melee) wave; otherwise it is an all-gunmen wave — "
+      + "never mixed. 0.8333 is the official fullZombieWaveWeight 1 : fullHumanWaveWeight 0.2 "
+      + "(mixedWaveWeight 0). The Smoke, Rocket and Grenade special waves are always gunmen.",
 }, (v) => { SURVIVAL_MELEE_BOT_RATIO = v; });
 
 // ── Survival revive ──────────────────────────────────────────────────────────────────────────
@@ -14099,6 +14110,7 @@ module.exports = {
   ZOMBIE_MELEE_WEAPON_ID,
   resolveLoadoutWeapon,
   processWeaponSwitch,
+  modeDisablesMapTeleporters,
   // ammo / reload
   weaponClip,
   weaponReloadTicks,
