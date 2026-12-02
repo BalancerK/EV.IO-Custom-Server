@@ -105,6 +105,16 @@ console.log('\n── round -> intermission -> new round ──');
 
   // Burn the intermission.
   for (let i = 0; i < S.get('intermissionTicks'); i++) srv.tickMatch(sessions);
+  // Then the official waiting phase (match state 3) before everyone spawns.
+  ok('the scoreboard hands over to the waiting phase (state 3)', srv.match.gameMode === 3 && srv.match.round === startRound,
+    `gameMode=${srv.match.gameMode} round=${srv.match.round}`);
+  {
+    const wb = srv.buildTickBody('a', 100, a.playerState, null, null);
+    const i7 = wb.indexOf(7), i298 = wb.indexOf(298, wb.lastIndexOf(280));
+    ok('while waiting, the clock already shows the full round', wb[i7 + 1] === S.get('roundTicks'), String(wb[i7 + 1]));
+    ok('and gameStartedAt (298) is 999999 until play starts', wb[i298 + 1] === 999999, String(wb[i298 + 1]));
+  }
+  for (let i = 0; i < S.get('roundWaitTicks'); i++) srv.tickMatch(sessions);
   ok('a new round starts', srv.match.round === startRound + 1, String(srv.match.round));
   ok('and it is playing again', srv.match.gameMode === 0);
   ok('the clock is reset to full', srv.match.timer === S.get('roundTicks'), String(srv.match.timer));

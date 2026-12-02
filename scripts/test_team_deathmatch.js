@@ -46,10 +46,61 @@ const count = (m, t) => teams(m).filter((x) => x === t).length;
   sessions.delete('b1'); sessions.delete('b2'); sessions.delete('b3');
   srv.syncTeams(sessions);
   ok('teams are rebalanced by moving bots when players leave', Math.abs(count(sessions, 1) - count(sessions, 2)) <= 1, `${count(sessions, 1)} v ${count(sessions, 2)}`);
-  const h1Team = sessions.get('h1').teamId;
-  srv.startNewRound(sessions);
-  ok('a new round keeps the humans on their team', sessions.get('h1').teamId === h1Team);
-  ok('and stays balanced after reshuffling the bots', Math.abs(count(sessions, 1) - count(sessions, 2)) <= 1);
+  // A new round deals EVERYONE out again (official moved the human between teams too): over a few
+  // rounds a human should land on both teams, and every deal stays even.
+  const seen = new Set(); let even = true;
+  for (let r = 0; r < 12; r++) {
+    srv.startNewRound(sessions);
+    seen.add(sessions.get('h1').teamId);
+    if (Math.abs(count(sessions, 1) - count(sessions, 2)) > 1) even = false;
+  }
+  ok('new rounds reshuffle everyone, humans included (h1 saw both teams over 12 rounds)', seen.has(1) && seen.has(2), [...seen].join());
+  ok('and every reshuffle is balanced', even);
+  {
+    // humans are spread evenly too: 2 humans + 4 bots -> one human per team
+    const m2 = new Map([['x1', sess('x1', false, 0)], ['x2', sess('x2', false, 3)], ['y1', sess('y1', true, 6)], ['y2', sess('y2', true, 9)], ['y3', sess('y3', true, 12)], ['y4', sess('y4', true, 15)]]);
+    let split = true;
+    for (let r = 0; r < 8; r++) { srv.startNewRound(m2); if (m2.get('x1').teamId === m2.get('x2').teamId) split = false; }
+    ok('two humans always end up on opposite teams', split);
+  }
+
+  console.log('\n── team-only chat ──');
+  {
+    const got = {};
+    const mkWs = (id) => ({ readyState: 1, OPEN: 1, send: (m) => { (got[id] = got[id] || []).push(String(m)); }, bufferedAmount: 0 });
+    const m3 = new Map();
+    for (const [id, t] of [['c1', 1], ['c2', 1], ['c3', 2]]) { const se = sess(id, false, 0); se.ws = mkWs(id); se.displayName = id; se.teamId = t; se.playerState.teamId = t; m3.set(id, se); }
+    srv.handleChatEvent(m3.get('c1'), m3, { msg: 'push B', team: true });
+    ok('a team message reaches the sender and their teammate', (got.c1 || []).length === 1 && (got.c2 || []).length === 1, JSON.stringify(got));
+    ok('but not the other team', !(got.c3 || []).length);
+    const line = (got.c2 || [''])[0];
+    ok('and is marked as team chat (client shows "[team]")', /"team":1/.test(line), line.slice(0, 120));
+    for (const k of Object.keys(got)) delete got[k];
+    srv.handleChatEvent(m3.get('c3'), m3, { msg: 'gg' });
+    ok('an ordinary message still reaches everyone', ['c1', 'c2', 'c3'].every((k) => (got[k] || []).length === 1), JSON.stringify(Object.keys(got)));
+  }
+
+  console.log('\n── official spawn choice: farthest from the nearest enemy, teammates ignored ──');
+  {
+    const me = mk('sp', 0); me.teamId = 1;
+    const mate = mk('sm', 0); mate.teamId = 1;
+    const foe = mk('sf', 0); foe.teamId = 2;
+    const m4 = new Map([['sp', { accepted: true, playerState: me }], ['sm', { accepted: true, playerState: mate }], ['sf', { accepted: true, playerState: foe }]]);
+    // put the enemy on top of one spawn: the pick must be a different, far one
+    const first = srv.pickSpawnFor(me, new Map());
+    ok('with nobody around it is the first spawn (official)', !!first);
+    if (first) {
+      foe.position.x = first.x; foe.position.y = first.y; foe.position.z = first.z;
+      const pick = srv.pickSpawnFor(me, m4);
+      ok('an enemy standing on a spawn pushes the pick away from it', pick && Math.hypot(pick.x - first.x, pick.z - first.z) > 1,
+        pick ? `${pick.x.toFixed(1)},${pick.z.toFixed(1)}` : 'none');
+      // a TEAMMATE on that spawn must not push us away
+      foe.healthPoints = 0;   // enemy dead -> ignored
+      mate.position.x = first.x; mate.position.y = first.y; mate.position.z = first.z;
+      const pick2 = srv.pickSpawnFor(me, m4);
+      ok('a teammate on a spawn does not count (and dead enemies neither)', pick2 && pick2.x === first.x && pick2.z === first.z);
+    }
+  }
 
   console.log('\n── no friendly fire ──');
   {
