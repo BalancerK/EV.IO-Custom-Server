@@ -25,10 +25,15 @@ change.
   projectiles, melee, grenades (frag, impulse, smoke, flash, mine, tripmine), ability-based
   weapons, magazine/reserve ammo, reload, weapon pickups with a finite ammo pool, official medal-
   based scoring (kills, headshots, streaks, multi-kills, assists).
+- **The official game modes** (see [Game modes](#game-modes)): Deathmatch, Team Deathmatch,
+  Infection, Last Team Standing, Capture the Flag, Search and Destroy, Battle Royale, Swords,
+  Sniper Shotgun and Survival — each built from the client's own mode rules and checked against
+  a recorded official room.
 - **Bots** (`bot_difficulty.js` + bot logic in `local_ws_server.js`): a skill-curve difficulty
-  model, pathfinding (`navmesh_pathfinder.js`), and simulated network latency so a bot's reaction
-  time and aim are comparable to a real player's, not an instant, unfair read of the true game
-  state.
+  model with the official bot damage factor, pathfinding (`navmesh_pathfinder.js`), sword-bot
+  tactics (slide, hide, sneak attack), mode-aware behaviour (teams, Battle Royale drops), and
+  simulated network latency so a bot's reaction time and aim are comparable to a real player's,
+  not an instant, unfair read of the true game state.
 - **Maps** (`map_loader.js`, `map_teleporters.js`): on-demand map loading/conversion/caching, and
   portal/teleporter support.
 - **Two transports, same protocol**: the default WebSocket listener, and an optional WebRTC
@@ -36,11 +41,12 @@ change.
   [netlib](https://github.com/proofnetworks/netlib)) that runs *alongside* it — useful on lossy
   connections where TCP head-of-line blocking makes a WebSocket feel worse than it should. Off by
   default; every peer either transport accepts goes through the exact same connection/session code.
-- **A live admin dashboard** (`admin_server.js`): every one of this server's ~160 runtime settings
-  is editable while it's running, no restart, no dropped players — tick rate, damage scale, bot
-  count/difficulty, netcode smoothing, feature toggles, all of it. Loopback-only by default; see
+- **A live admin dashboard** (`admin_server.js`): every one of this server's ~220 runtime settings
+  is editable while it's running, no restart, no dropped players — game mode, tick rate, damage
+  scale, bot count/difficulty, netcode smoothing, feature toggles, all of it, grouped by topic with
+  each game mode's own settings on its card. Loopback-only by default; see
   [Admin dashboard](#admin-dashboard).
-- **A real test suite** (`scripts/test_*.js`, ~80 files, wired into `npm test`): correctness tests
+- **A real test suite** (`scripts/test_*.js`, ~120 files, wired into `npm test`): correctness tests
   for physics parity, netcode edge cases, weapon behavior, bot AI, admin auth, and more — written
   against real reported bugs, not just happy paths.
 
@@ -72,8 +78,11 @@ npx playwright install chromium
 ## Connecting a client
 
 This server implements ev.io's own wire protocol, so it's the *client* that needs to be told to
-point somewhere other than the official servers. [`userscript/`](userscript/) has a Tampermonkey
-userscript that does exactly that — official play stays the default, with a gear-menu button to
+point somewhere other than the official servers. The easiest way is the
+[EV.IO UI Enhancer](https://github.com/BalancerK/EV.IO-UI-Enhancer) Chrome extension: with the
+WebRTC transport on, this server shows up in its lobby list next to the official rooms and joins
+in one click (it can also host the same server inside your own browser). Alternatively,
+[`userscript/`](userscript/) has a Tampermonkey userscript that points the page at a server — official play stays the default, with a gear-menu button to
 switch. See [`userscript/README.md`](userscript/README.md) for installation and how it picks
 between the WebSocket and WebRTC transports.
 
@@ -95,10 +104,13 @@ changed ones:
 | `EVIO_ADMIN_HOST` | `127.0.0.1` | dashboard bind address — keep this loopback (see below) |
 | `EVIO_ADMIN_PORT` | `8081` | dashboard port |
 | `EVIO_ADMIN_TOKEN` | (unset) | required if you ever bind the dashboard off loopback |
+| `EVIO_GAME_MODE` | `deathmatch` | game mode (see [Game modes](#game-modes)) |
 | `EVIO_NETLIB_ENABLED` | `0` | turn on the optional WebRTC transport (see below) |
+| `EVIO_NETLIB_HOST_NAME` | `BalancerK Lobby 1` | the lobby name shown in the extension's lobby list |
+| `EVIO_LOBBY_REGION` | (measured) | the region shown in the lobby list (`atl`, `fra`, `sin`, ...) |
 | `EVIO_HEALTH_HOST` / `EVIO_HEALTH_PORT` | unset / `8082` | optional `/healthz` liveness endpoint |
 
-There are roughly 150 more, covering everything from movement constants to netcode smoothing
+There are roughly 200 more, covering everything from movement constants to netcode smoothing
 curves to per-weapon damage scaling. The full, current list — each with its description, type,
 default, and env var — is queryable at runtime:
 
@@ -108,6 +120,30 @@ node -e "require('./local_ws_server'); console.log(require('./settings').list())
 
 or just opened in the [admin dashboard](#admin-dashboard), which is the easier way to browse and
 tune them live.
+
+## Game modes
+
+Set with `EVIO_GAME_MODE` or the dashboard's Game mode card (a change takes effect at the next
+round). The mode id is the client's own, so the HUD, scoreboard and rules on screen are the
+client's.
+
+| mode | id | notes |
+|---|---|---|
+| Deathmatch | `deathmatch` | free for all, kill regen |
+| Team Deathmatch | `team_deathmatch` | two teams, first to the kill target; no friendly fire; team chat |
+| Infection | `infection` | humans against zombies; the bitten turn |
+| Last Team Standing | `last_team_standing` | no respawn, revive teammates, best of 5 sub-rounds |
+| Capture the Flag | `capture_the_flag` | needs a map with flag stands (Checkpoint, Dragon Temple) |
+| Search and Destroy | `search_and_destroy` | plant/defuse, sides swap at half; needs bomb sites (Depot) |
+| Battle Royale | `last_man_standing` | drop ship, glide, shrinking zone, tiered loot and ability items, last one standing; rotates Formation, Baron and Issitoq |
+| Swords | `swords` | sword only, sword bots |
+| Sniper Shotgun | `sniper_shotgun` | Sniper Rifle and Shotgun with infinite ammo |
+| Survival | `survival` | co-op against escalating bot waves |
+
+Each mode was checked against an official private room recorded tick by tick
+(`lagtest/official_mode_probe.js` in the research workspace) and against a real client playing
+on this server; rules the official bots never exercise (flag captures, bomb plants) follow the
+client's own code.
 
 ## Admin dashboard
 
@@ -179,6 +215,16 @@ other or exchange connection info without one. This repo includes everything to 
 see [`netlib-signaling/`](netlib-signaling/) for the Go source, build/run instructions (systemd,
 Docker, or plain `go run`), the Postgres note (the binary migrates its own schema — no manual step
 needed), and the optional TURN/coturn setup for players behind strict NATs.
+
+### In the extension's lobby list
+
+With the WebRTC transport on, the server publishes a live listing in its lobby's `customData`
+every few seconds: game mode, map, region, the players (name, and whether they are playing or
+still on the click-to-play screen), bot count and player cap. The
+[EV.IO UI Enhancer](https://github.com/BalancerK/EV.IO-UI-Enhancer) extension lists it among the
+official rooms as `[region] [mode] [Custom] [lobby name] [players] [ping]`, with the same
+player hover card. The name is `EVIO_NETLIB_HOST_NAME`; the region is the nearest official
+matchmaker, measured at startup, unless `EVIO_LOBBY_REGION` sets it.
 
 ## Deployment
 
