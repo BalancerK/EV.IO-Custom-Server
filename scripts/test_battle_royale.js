@@ -77,6 +77,12 @@ const frame = (held = [], pressed = []) => [[1, [held, pressed, [], [0, 0]]]];
     tick(1, { h1: frame([4], [4]) });
     tick(2, { h1: frame([4], []) });
     ok('no jumping on the ship while waiting', p.position.y <= y0 + 0.01, `y ${y0.toFixed(2)} -> ${p.position.y.toFixed(2)}`);
+    const x0 = p.position.x, z0 = p.position.z;
+    tick(10, { h1: frame([0], []) });
+    ok('but walking about the ship is free (no intermission freeze)', Math.hypot(p.position.x - x0, p.position.z - z0) > 0.5 && !(p._ps.Qpjho15 > 0), `moved ${Math.hypot(p.position.x - x0, p.position.z - z0).toFixed(2)}`);
+    const bp = b1.playerState, bx = bp.position.x, bz = bp.position.z;
+    for (let i = 0; i < 120; i++) { const f = srv.brBotFrame(b1, srv._live.globalTick + 1); srv.foldClientInputIntoSim(bp, [0, 0, 0, 0, 0, [f]]); tick(1, { b1: [f] }); }
+    ok('bots stroll about the deck while waiting', Math.hypot(bp.position.x - bx, bp.position.z - bz) > 0.5 && bp.position.y > 600, `moved ${Math.hypot(bp.position.x - bx, bp.position.z - bz).toFixed(2)}`);
   }
   {
     // someone joining during the wait arrives with their account gun: it goes, they get the sword
@@ -214,6 +220,11 @@ const frame = (held = [], pressed = []) => [[1, [held, pressed, [], [0, 0]]]];
     ok('an HE Grenade item gives the HE grenade', h1.abilitySeed[8] === 1 && p1._ps.Qz8l93a.Qcwj9qw === 1);
     grab(2);
     ok('a Teleport item gives teleport level 1 (range 14)', h1.abilitySeed[0] === 1 && p1._ps.Qz8l93a.Qkrh1tv === 14);
+    ok('ability items come fully charged (HE and teleport usable at once)', p1._ps.Qctsdxg === 1 && p1._ps.Qctsdxd === 1, `${p1._ps.Qctsdxg} ${p1._ps.Qctsdxd}`);
+    {
+      const blk2 = srv.buildWeaponPickupBlock(), j = byItem[2];
+      ok('a looted spot keeps what it held, hidden (no re-roll)', blk2[j * 14 + 7] === 2 && blk2[j * 14 + 9] > 1e8);
+    }
     h1.abilitySeed[1] = 5;
     stock([3, 5]);
     grab(3); grab(5);
@@ -226,8 +237,16 @@ const frame = (held = [], pressed = []) => [[1, [held, pressed, [], [0, 0]]]];
   {
     const bp = b1.playerState;
     bp.healthPoints = 1; bp.deathStateTimer = 0;
-    const f0 = srv.brBotFrame(b1, srv._live.globalTick);
-    ok('a bot steps out of a ship exit', b1._brDropped && b1._brGlideTo && Array.isArray(f0), JSON.stringify(f0));
+    let walked = 0, teleported = false;
+    for (let i = 0; i < 500 && !b1._brDropped; i++) {
+      const before = { x: bp.position.x, z: bp.position.z };
+      const f = srv.brBotFrame(b1, srv._live.globalTick + 1);
+      if (Math.hypot(bp.position.x - before.x, bp.position.z - before.z) > 3) teleported = true;
+      srv.foldClientInputIntoSim(bp, [0, 0, 0, 0, 0, [f]]);
+      tick(1, { b1: [f] });
+      walked = i;
+    }
+    ok('a bot walks to an exit and off the ship on its own', b1._brDropped && b1._brGlideTo && !teleported, `after ${walked} ticks, teleported ${teleported}`);
     const aimedAt = b1._brGlideTo && { ...b1._brGlideTo };
     let glided = false, landedAt = -1;
     for (let i = 0; i < 1200; i++) {
@@ -269,6 +288,11 @@ const frame = (held = [], pressed = []) => [[1, [held, pressed, [], [0, 0]]]];
     ok('one left standing -> the game ends 20 ticks later', M.br.endAt === srv._live.globalTick + 19 || M.br.endAt === srv._live.globalTick + 20, `${M.br.endAt} vs ${srv._live.globalTick}`);
     for (let i = 0; i < 20; i++) { srv._live.globalTick++; srv.tickMatch(m); }
     ok('game over (state 1), h1 wins', M.gameMode === 1 && M.br.winners.length === 1 && M.br.winners[0] === 'h1', JSON.stringify(M.br.winners));
+    {
+      const ob = srv.buildTickBody('h1', 100, h1.playerState, null, null);
+      const i10 = ob.indexOf(10);
+      ok('the end screen gets roundEndAt (header 10 = the game-over tick)', i10 >= 0 && i10 < ob.indexOf(30 > 0 ? 244 : 0) + 999 && ob[i10 + 1] === M.br.overAt, `${ob[i10 + 1]} vs ${M.br.overAt}`);
+    }
     const gen = M.mapGeneration, id = M.br.id;
     for (let i = 0; i < 400; i++) { srv._live.globalTick++; srv.tickMatch(m); }
     // the next game loads the next map of the rotation (Baron) — wait for it
