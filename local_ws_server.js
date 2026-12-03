@@ -3541,6 +3541,58 @@ const BR_MAPS = ["Formation", "Baron", "Issitoq"];
 const BR_MOVE_CFG = { name: "Battle Royale", battleRoyale: true, enableGlide: true, noJumpAndSprintWhileWaiting: true,
   noHealthRegen: true, botsSpawnWithRndPrimary: true };
 function isBr() { return S.get("gameMode") === "last_man_standing"; }
+
+// ── Lobby listing (the extension's merged lobby list) ────────────────────────────────────────
+// Published in the netlib lobby's customData so a browser can list this server like an official
+// room: [region] [mode] [Custom] [lobby name] [players] [ping], with the hover card's playing /
+// watching / bot counts and names. p = [name, 1 playing | 0 on the click-to-play screen].
+let LOBBY_REGION = S.define({
+  key: "lobbyRegion", env: "EVIO_LOBBY_REGION", type: "string", def: "",
+  category: "Netcode", label: "Lobby list region",
+  desc: "Region shown for this server in the lobby list (atl, fra, sin, gru, lax). Empty = the nearest official region, measured at startup.",
+}, (v) => { LOBBY_REGION = v; });
+let _lobbyRegionAuto = "";
+const LOBBY_LIST_REGIONS = [
+  ["atl", "https://ev-game-na.159.65.175.174.sslip.io"],
+  ["fra", "https://ev-game-eu.139.59.151.96.sslip.io"],
+  ["sin", "https://ev-game-asia.188.166.184.152.sslip.io"],
+];
+// The official client's own region pick: ping each matchmaker twice, time the second.
+async function detectLobbyRegion() {
+  if (typeof fetch !== "function") return "";
+  let best = "", bestMs = Infinity;
+  await Promise.all(LOBBY_LIST_REGIONS.map(async ([id, url]) => {
+    try {
+      await fetch(url + "/ping", { cache: "no-store" });
+      const t0 = Date.now();
+      const r = await fetch(url + "/ping", { cache: "no-store" });
+      if (!r.ok) return;
+      const ms = Date.now() - t0;
+      if (ms < bestMs) { bestMs = ms; best = id; }
+    } catch (_) { /* unreachable */ }
+  }));
+  _lobbyRegionAuto = best;
+  if (best) console.log(`[evio-local] lobby list region: ${best} (${bestMs} ms)`);
+  return best;
+}
+function lobbyListing(regionOverride) {
+  const players = [];
+  let bots = 0;
+  const ss = _live.sessions;
+  if (ss) for (const s of ss.values()) {
+    if (!s || !s.accepted || !s.playerState) continue;
+    if (s.isBot) { bots++; continue; }
+    if (players.length < 24) players.push([String(s.displayName || "Player").slice(0, 24), s.playerState._holdForPlay ? 0 : 1]);
+  }
+  return {
+    mode: S.get("gameMode"),
+    map: String(match.mapTitle || bpw.activeMapName || "").slice(0, 32),
+    region: regionOverride || LOBBY_REGION || _lobbyRegionAuto || "",
+    p: players,
+    bots,
+    max: typeof MAX_PLAYERS === "number" ? MAX_PLAYERS : undefined,
+  };
+}
 // noCustomAbilities: everyone plays the client's makeDefaultBRAbilityObject() — every ability at 0
 // except Jump at level 1 — set on every (re)spawn (PlayerState.respawn) whatever build they saved.
 const BR_DEFAULT_BUILD = Object.freeze([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -15350,7 +15402,11 @@ function startServer() {
       hostName: NETLIB_HOST_NAME,
       onConnection: handleConnection,
     })
-      .then((handle) => { _live.netlib = handle; })
+      .then((handle) => {
+        _live.netlib = handle;
+        if (!LOBBY_REGION) detectLobbyRegion().then(() => publishLobbyListing(true));
+        setInterval(() => publishLobbyListing(false), 5000);
+      })
       .catch((err) => {
         console.error(`[evio-local] netlib listener failed to start (WS transport still active): ${err.stack || err.message}`);
       });
@@ -15372,6 +15428,20 @@ function startServer() {
   });
 
   return wss;
+}
+
+// Push this server's live listing into its netlib lobby (customData) when it changes, and at
+// least once a minute. customData is replaced wholesale, so the discovery fields go with it.
+let _lastListingKey = "", _lastListingAt = 0;
+function publishLobbyListing(force) {
+  const h = _live.netlib, net = h && h.network;
+  if (!net || !h.lobbyCode || typeof net.setLobbySettings !== "function") return;
+  const { LOBBY_APP_MARKER } = require("./netlib_adapter");
+  const customData = { app: LOBBY_APP_MARKER, serverPeerId: net.id, hostName: NETLIB_HOST_NAME || undefined, dedicated: true, ...lobbyListing() };
+  const key = h.lobbyCode + JSON.stringify(customData);
+  if (!force && key === _lastListingKey && Date.now() - _lastListingAt < 60000) return;
+  _lastListingKey = key; _lastListingAt = Date.now();
+  try { Promise.resolve(net.setLobbySettings({ customData })).catch(() => {}); } catch (_) { /* signaling down: next round */ }
 }
 
 // Admin dashboard — on by default, loopback only (see admin_server.js). EVIO_ADMIN=0 disables it.
@@ -15591,6 +15661,7 @@ module.exports = {
   isSnd,
   tickSnd,
   sndResetBomb,
+  lobbyListing, publishLobbyListing,
   tickBrMatch, brNewGame, brStart, brBotFrame, brDamageMult, brShipDropPoint, brZoneAt, brShipCentre, brInitialCircle, isBr,
   tickCtf,
   resetCtf,
