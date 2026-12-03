@@ -183,6 +183,45 @@ const frame = (held = [], pressed = []) => [[1, [held, pressed, [], [0, 0]]]];
     ok('a tier-2 primary fires tighter (getSpread .06 - .01 x tier)', Math.abs(srv.clientGetSpread(4, st, 1, 2) - 0.04) < 1e-9 && Math.abs(srv.clientGetSpread(4, { ...st, zooming: true }, 1, 2) - 0.02) < 1e-9);
   }
 
+  console.log('\n── abilities ──');
+  {
+    const BR = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const st0 = h1.playerState._ps.Qz8l93a;
+    ok('everyone plays the battle royale build (Jump 1, nothing else)', JSON.stringify(h1.abilitySeed) === JSON.stringify(BR) && JSON.stringify(b1.abilitySeed) === JSON.stringify(BR));
+    ok('its stats: jump power .77, one jump, no grenades', Math.abs(st0.Qfh4lso - 0.77) < 1e-9 && st0.Q7v2lyo === 1 && !st0.Qcwj9qw && !st0.Q3krbfo);
+    ok('the build goes to the client (93 + a 194 bump)', h1.loadoutDeltaSendCount > 0 && Number.isFinite(h1.buildChangeTick));
+    const mine = [3, 2, 0, 2, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0];
+    srv.handleLoadoutRpc(h1, h1.playerState, '`7`' + JSON.stringify(JSON.stringify(mine)));
+    ok('a saved build is kept aside, not applied (noCustomAbilities)', JSON.stringify(h1.abilitySeed) === JSON.stringify(BR) && JSON.stringify(h1._brOwnSeed) === JSON.stringify(mine));
+    S.set('brItemChance', 1, 'test');
+    let byItem = {};
+    const stock = (need) => {
+      for (let tries = 0; tries < 30; tries++) {
+        srv._resetPickupState(); const blk = srv.buildWeaponPickupBlock(); byItem = {};
+        for (let k = 0, j = 0; k < blk.length; k += 14, j++) if (blk[k + 7] >= 2 && byItem[blk[k + 7]] === undefined) byItem[blk[k + 7]] = j;
+        if (need.every((i) => byItem[i] !== undefined)) return;
+      }
+    };
+    stock([2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    ok('ability items (2-10) spawn among the loot', Object.keys(byItem).length === 9, JSON.stringify(Object.keys(byItem)));
+    const pts = bpw.pickupPoints, p1 = h1.playerState;
+    p1.healthPoints = 1; p1.deathStateTimer = 0;
+    const grab = (item) => { const j = byItem[item]; p1.position.x = pts[j].x; p1.position.y = pts[j].y - 1; p1.position.z = pts[j].z; srv.processWeaponPickups(m, srv._live.globalTick); };
+    const t194 = h1.buildChangeTick; srv._live.globalTick += 3;
+    grab(3);
+    ok('a Jump item: Jump 1 -> 2 (two jumps), the bar redraws', h1.abilitySeed[1] === 2 && p1._ps.Qz8l93a.Q7v2lyo === 2 && h1.buildChangeTick > t194, JSON.stringify(h1.abilitySeed));
+    grab(5);
+    ok('an HE Grenade item gives the HE grenade', h1.abilitySeed[8] === 1 && p1._ps.Qz8l93a.Qcwj9qw === 1);
+    grab(2);
+    ok('a Teleport item gives teleport level 1 (range 14)', h1.abilitySeed[0] === 1 && p1._ps.Qz8l93a.Qkrh1tv === 14);
+    h1.abilitySeed[1] = 5;
+    stock([3, 5]);
+    grab(3); grab(5);
+    ok('levels stop at the table: Jump 5, HE Grenade 1', h1.abilitySeed[1] === 5 && h1.abilitySeed[8] === 1, JSON.stringify(h1.abilitySeed));
+    S.set('brItemChance', 0.25, 'test');
+    srv._resetPickupState();
+  }
+
   console.log('\n── bots ──');
   {
     const bp = b1.playerState;
@@ -239,6 +278,11 @@ const frame = (held = [], pressed = []) => [[1, [held, pressed, [], [0, 0]]]];
     ok('Baron ship centre = official (2.47, 539.3, 34.0)', near(srv.brShipCentre().x, 2.47, 0.02) && near(srv.brShipCentre().z, 34.02, 0.02));
   }
 
+  {
+    const mine = [3, 2, 0, 2, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0];
+    S.set('gameMode', 'deathmatch', 'test');
+    ok('leaving battle royale gives players their own build back', JSON.stringify(h1.abilitySeed) === JSON.stringify(mine) && h1.playerState._ps.Qz8l93a.Q7v2lyo === 2, JSON.stringify(h1.abilitySeed));
+  }
   console.log(`\n${pass + fail} assertions: ${pass} passed, ${fail} failed`);
   S.set('gameMode', 'deathmatch', 'test');
   process.exit(fail ? 1 : 0);
