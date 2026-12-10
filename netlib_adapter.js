@@ -280,6 +280,18 @@ function ensureWebRtcPolyfill() {
 //
 // Returns a handle whose `network` and `lobbyCode` follow the CURRENT generation.
 const DEFAULT_RESTART_DELAYS_MS = [2000, 5000, 10000, 20000, 30000, 60000];
+// How long signaling may take to say 'ready' (or 'failed'), and to create our lobby. Signaling
+// that accepts the socket but never answers (seen 2026-12-09: its Postgres had been restarted by
+// an unattended upgrade and its store was wedged) used to leave the server waiting forever with
+// no lobby and nothing in the log. Past the deadline the attempt is dropped and retried.
+const DEFAULT_START_TIMEOUT_MS = 30000;
+
+/** `promise`, or a rejection naming `what` once `ms` pass first. */
+function withDeadline(promise, ms, what) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} did not answer within ${Math.round(ms / 1000)}s`)), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
 
 async function startNetlibListener(opts) {
   const {
@@ -297,6 +309,7 @@ async function startNetlibListener(opts) {
     // For tests: a stand-in for netlib's Network, and quicker retries.
     NetworkImpl,
     restartDelaysMs = DEFAULT_RESTART_DELAYS_MS,
+    startTimeoutMs = DEFAULT_START_TIMEOUT_MS,
   } = opts || {};
 
   if (!gameId) throw new Error('startNetlibListener: gameId is required');
@@ -378,17 +391,17 @@ async function startNetlibListener(opts) {
     network.on('rtcerror', (err) => logError('[netlib] rtc error', err));
     network.on('signalingerror', (err) => logError('[netlib] signaling error', err));
 
-    await new Promise((resolve, reject) => {
+    await withDeadline(new Promise((resolve, reject) => {
       const onReady = () => { network.off('failed', onFailed); resolve(); };
       const onFailed = () => { network.off('ready', onReady); reject(new Error('netlib signaling failed')); };
       network.once('ready', onReady);
       network.once('failed', onFailed);
-    });
+    }), startTimeoutMs, 'signaling (ready)');
     if (!current()) { try { network.close('superseded'); } catch (_) {} return; }
 
     log(`[netlib] ready, peer id = ${network.id}`);
 
-    const lobbyCode = await joinOrCreateOwnLobby(network, { maxPlayers, hostName, log, logError });
+    const lobbyCode = await withDeadline(joinOrCreateOwnLobby(network, { maxPlayers, hostName, log, logError }), startTimeoutMs, 'signaling (lobby create)');
     if (!current()) { try { network.close('superseded'); } catch (_) {} return; }
     state.lobbyCode = lobbyCode;
     log(`[netlib] hosting lobby ${lobbyCode} as the authoritative peer (id ${network.id})`);
@@ -497,6 +510,7 @@ async function joinOrCreateOwnLobby(network, { maxPlayers, hostName, log, logErr
 module.exports = {
   startNetlibListener,
   DEFAULT_RESTART_DELAYS_MS,
+  DEFAULT_START_TIMEOUT_MS,
   NetlibPeerSocket,
   LOBBY_APP_MARKER,
   RTC_DATA_CHANNELS,

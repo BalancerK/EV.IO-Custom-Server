@@ -31,9 +31,10 @@ class FakeNetwork extends EventEmitter {
     this.id = `peer${++signaling.seq}`;
     this.closed = false;
     signaling.networks.push(this);
-    setTimeout(() => (signaling.up ? this.emit('ready') : this.emit('failed')), 5);
+    // (hung: accepts the socket, never answers — a wedged signaling store)
+    setTimeout(() => { if (signaling.hung) return; signaling.up ? this.emit('ready') : this.emit('failed'); }, 5);
   }
-  async create() { const code = `lobby${signaling.seq}`; signaling.lobbies.add(code); this.code = code; return code; }
+  async create() { if (signaling.hungCreate) return new Promise(() => {}); const code = `lobby${signaling.seq}`; signaling.lobbies.add(code); this.code = code; return code; }
   async list(filter) { return [...signaling.lobbies].filter((c) => !filter || !filter.code || c === filter.code).map((code) => ({ code })); }
   close(reason) { if (this.closed) return; this.closed = true; this.emit('close', reason); }
   send() {}
@@ -112,6 +113,36 @@ class FakeNetwork extends EventEmitter {
     await sleep(150);
     ok('then hosts one', !!h2.lobbyCode, String(h2.lobbyCode));
     h2.close();
+  }
+
+  console.log('\n── signaling accepts but never answers (wedged store): the server gives up on that attempt and retries ──');
+  {
+    const startHung = () => startNetlibListener({
+      gameId: 'g', signalingUrl: 'ws://x', onConnection: () => {},
+      NetworkImpl: FakeNetwork, restartDelaysMs: [20, 40, 80], startTimeoutMs: 60,
+      onLobby: (code) => lobbies.push(code), log: quiet, logError: quiet,
+    });
+    signaling.hung = true;
+    const t0 = Date.now();
+    const h3 = await startHung();
+    ok('start returns (no endless wait)', Date.now() - t0 < 1000, `${Date.now() - t0} ms`);
+    ok('no lobby while signaling is wedged', h3.lobbyCode === null);
+    const tries = signaling.networks.length;
+    await sleep(250);
+    ok('it keeps retrying', signaling.networks.length > tries, `${signaling.networks.length - tries} more attempts`);
+    signaling.hung = false;
+    await sleep(300);
+    ok('hosts a lobby once signaling answers again', !!h3.lobbyCode, String(h3.lobbyCode));
+    h3.close();
+
+    // the same when the socket is ready but creating the lobby never returns
+    signaling.hungCreate = true;
+    const h4 = await startHung();
+    ok('a lobby create that never returns does not hang the start', h4.lobbyCode === null);
+    signaling.hungCreate = false;
+    await sleep(400);
+    ok('and it hosts once create works', !!h4.lobbyCode, String(h4.lobbyCode));
+    h4.close();
   }
 
   console.log(`\n${pass + fail} assertions: ${pass} passed, ${fail} failed`);
