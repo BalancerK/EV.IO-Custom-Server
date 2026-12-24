@@ -68,6 +68,22 @@ const decimals = (v) => { const s = String(v); const i = s.indexOf('.'); return 
       `error ${Math.abs(sy - ps.position.y).toExponential(3)}`);
   }
 
+  console.log('\n── the own player is sent exactly, not rounded ──');
+  {
+    // Any rounding (even 1e-12) made the client diverge every tick in some wall corners.
+    const ps = srv.createPlayerSimState({ x: sp.x, y: sp.y, z: sp.z, yaw: 0 }, 'p');
+    ps.position = { x: 53.64610523969502, y: -1.7664512345678901, z: 15.102812345678912 };
+    ps.velocity = { x: 0.1234567890123456, y: -0.0712345678901234, z: 0.6321234567890123 };
+    ps.yaw = 3.1412345678901234; ps.pitch = -0.1234567890123456; ps.pitchOffset = 0.0123456789012345;
+    const b = []; srv.appendPlayerTickBody(b, 'p', ps);
+    const i = b.indexOf(136), y = ps.position.y;
+    ok('position x and z', b[i + 2] === ps.position.x && b[i + 4] === ps.position.z, `${b[i + 2]}, ${b[i + 4]}`);
+    ok('position y', Math.abs(b[i + 3] - y) < 1e-14, `${b[i + 3]}`);
+    ok('velocity', b[i + 5] === 137 && b[i + 7] === ps.velocity.x && b[i + 8] === ps.velocity.y && b[i + 9] === ps.velocity.z);
+    ok('yaw, pitch, pitchOffset', b[i + 12] === 139 && b[i + 13] === ps.yaw && b[i + 15] === ps.pitch && b[i + 17] === ps.pitchOffset,
+      JSON.stringify(b.slice(i + 10, i + 18)));
+  }
+
   console.log('\n── the exact live-log case no longer reconciles ──');
   {
     // The client's value, and a server value that differs by 5e-5 — inside tolerance, but which
