@@ -91,6 +91,25 @@ const frame = (held = []) => [0, [held, [], [], [0, 0]]];
     match.gameMode = restore;
   }
 
+  console.log('\n── the OTHER players are not told it (the winner camera) ──');
+  {
+    // ev.io's client films the best-scoring player with joinState 1, health > 0 and deadCounter 0. With the
+    // freeze in every copy only the viewer (read from its own state) was left, so everybody saw themselves.
+    match.gameMode = 1;
+    const st = srv.createPlayerSimState();
+    st._holdForPlay = false;
+    const peer = [], self = [];
+    srv.appendPlayerTickBody(peer, 'p', st, true);
+    srv.appendPlayerTickBody(self, 'p', st, false);
+    ok('a living peer has opcode 168 = 0 at the end of a match', opVal(peer, 168) === 0, String(opVal(peer, 168)));
+    ok('the own copy still freezes', opVal(self, 168) > 0, String(opVal(self, 168)));
+    st.deathStateTimer = 45;
+    const dead = [];
+    srv.appendPlayerTickBody(dead, 'p', st, true);
+    ok('a dead peer keeps their death timer', opVal(dead, 168) === 45, String(opVal(dead, 168)));
+    match.gameMode = restore;
+  }
+
   console.log('\n── a death timer still wins over the freeze ──');
   {
     // max(), not assignment: a player who died just before the round ended must keep counting toward
