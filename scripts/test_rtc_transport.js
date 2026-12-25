@@ -33,7 +33,10 @@ console.log('\n── data channels ──');
 }
 
 // The extension's guard (offscreen.js) — browser code, so its two parser functions are lifted out.
-const EXT = path.join(__dirname, '..', '..', 'research-notes', 'EV.IO UI Enhancer', 'offscreen.js');
+// Its folder: EVIO_UI_ENHANCER, else beside this repository or one folder further in.
+const BESIDE = path.join(__dirname, '..', '..');
+const EXT = [process.env.EVIO_UI_ENHANCER, ...[BESIDE, ...fs.readdirSync(BESIDE).map((d) => path.join(BESIDE, d))].flatMap((d) => ['EV.IO-UI-Enhancer', 'EV.IO UI Enhancer'].map((n) => path.join(d, n)))]
+  .filter(Boolean).map((d) => path.join(d, 'offscreen.js')).find((f) => fs.existsSync(f)) || '';
 if (fs.existsSync(EXT)) {
   console.log('\n── the extension reads a state packet\'s tick from its bytes ──');
   const src = fs.readFileSync(EXT, 'utf8');
