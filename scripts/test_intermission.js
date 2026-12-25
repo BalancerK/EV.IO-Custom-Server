@@ -70,10 +70,10 @@ const frame = (held = []) => [0, [held, [], [], [0, 0]]];
     match.gameMode = restore;
   }
 
-  console.log('\n── the client is TOLD to freeze, not just the server ──');
+  console.log('\n── the wire says it as official does ──');
   {
-    // The whole point. A server-only freeze drifts silently, because the client stops reconciling
-    // while the match timer is <= 0.
+    // After a match and between sub-rounds (states 1, 2) the client stops by itself, and official servers leave
+    // deadCounter at 0. The wait before a round (state 3) needs the marker: there it would walk on.
     match.gameMode = 0;
     const st = srv.createPlayerSimState();
     st._holdForPlay = false;   // this fixture represents a PLAYING player, not the join-hold itself
@@ -84,8 +84,12 @@ const frame = (held = []) => [0, [held, [], [], [0, 0]]];
     match.gameMode = 2;
     const frozen = [];
     srv.appendPlayerTickBody(frozen, 'p', st);
-    ok('opcode 168 goes non-zero at the intermission', opVal(frozen, 168) > 0,
-      `${opVal(frozen, 168)} — the client's movement step bails on > 0`);
+    ok('opcode 168 stays 0 at the intermission', opVal(frozen, 168) === 0, String(opVal(frozen, 168)));
+    match.gameMode = 3;
+    const waiting = [];
+    srv.appendPlayerTickBody(waiting, 'p', st);
+    ok('and is set while waiting for the round', opVal(waiting, 168) > 0, String(opVal(waiting, 168)));
+    match.gameMode = 2;
     ok('the player is still ALIVE, not dead', opVal(frozen, 91) === 1,
       `91=${opVal(frozen, 91)} — 4 would make the client show the click-to-play overlay`);
     match.gameMode = restore;
@@ -102,7 +106,7 @@ const frame = (held = []) => [0, [held, [], [], [0, 0]]];
     srv.appendPlayerTickBody(peer, 'p', st, true);
     srv.appendPlayerTickBody(self, 'p', st, false);
     ok('a living peer has opcode 168 = 0 at the end of a match', opVal(peer, 168) === 0, String(opVal(peer, 168)));
-    ok('the own copy still freezes', opVal(self, 168) > 0, String(opVal(self, 168)));
+    ok('and so has the own copy: you can be the winner', opVal(self, 168) === 0, String(opVal(self, 168)));
     st.deathStateTimer = 45;
     const dead = [];
     srv.appendPlayerTickBody(dead, 'p', st, true);
@@ -139,8 +143,11 @@ const frame = (held = []) => [0, [held, [], [], [0, 0]]];
     }
     ok('they hang in the air', Math.abs(st._ps.Qdsukt4.y - y0) < 1e-6,
       `y ${y0.toFixed(3)} -> ${st._ps.Qdsukt4.y.toFixed(3)}`);
-    ok('and the downward velocity is cleared', st._ps.Qyaswvo.y === 0,
-      `vy=${st._ps.Qyaswvo.y} — left alone it would resume the fall on the first unfrozen tick`);
+    ok('with their last speed, as official servers keep it (the next round respawns everyone)', st._ps.Qyaswvo.y === -4, `vy=${st._ps.Qyaswvo.y}`);
+    match.gameMode = 3;
+    s.inputQueue.push({ clientTick: 21, frames: [frame([0])] });
+    srv.processBufferedTick(s, 521, new Map());
+    ok('waiting for a round, the speed is cleared', st._ps.Qyaswvo.y === 0, `vy=${st._ps.Qyaswvo.y}`);
     match.gameMode = restore;
   }
 

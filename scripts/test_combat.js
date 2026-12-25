@@ -742,10 +742,10 @@ console.log('\n── fall death: below Y=-30 kills the player so they can respa
 console.log('\n── actionTickCounter (146): peers must see the attack animation ──');
 {
   // Read the value the tick body carries for opcode 146. It sits in the strict positional
-  // block between 145 and 149, so anchor on that to avoid matching an unrelated 146 payload.
+  // block between 145 and 147 (the player's own copy; 149 in the others'), so anchor on that to avoid matching an unrelated 146 payload.
   const read146 = (body) => {
     for (let i = 0; i < body.length - 3; i++) {
-      if (body[i] === 145 && body[i + 2] === 146 && body[i + 4] === 149) return body[i + 3];
+      if (body[i] === 145 && body[i + 2] === 146 && (body[i + 4] === 147 || body[i + 4] === 149)) return body[i + 3];
     }
     return undefined;
   };

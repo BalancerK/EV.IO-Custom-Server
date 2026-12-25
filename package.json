@@ -13,6 +13,7 @@
     "start:sword": "node local_ws_server.js --sword-only",
     "test:physics": "node scripts/test_two_player_capsules.js && node scripts/test_multi_subframe.js && node scripts/test_client_server_sync.js && node scripts/test_physics_rate.js",
     "test:coord": "node scripts/test_coord_sync.js",
+    "test:officialtick": "node scripts/test_official_tick.js",
     "test:combat": "node scripts/test_combat.js",
     "test:sword": "node scripts/test_sword_only.js --both",
     "test:sync": "node scripts/test_sync_channel.js",

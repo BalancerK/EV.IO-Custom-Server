@@ -38,6 +38,9 @@ function ok(desc, cond, detail = '') {
   if (cond) { console.log(`  ✓ ${desc}`); pass++; }
   else { console.error(`  ✗ ${desc}${detail ? ' — ' + detail : ''}`); fail++; }
 }
+const bpwWorld = () => require('../physics_world').world;
+
+(async () => {   // (the map rotation loads a map)
 
 const readOp = (body, op) => {
   for (let i = 0; i < body.length - 1; i++) if (body[i] === op && body[i - 1] !== op) return body[i + 1];
@@ -142,9 +145,16 @@ console.log('\n── map cycle on round start ──');
 
   // With two maps it must rotate and bump.
   const savedRot = S.get('mapRotation');
-  S.set('mapRotation', savedRot + ',https://ev.io/sites/default/files/maps/Rotation_9.evmap', 'test');
+  const other = 'https://ev.io/sites/default/files/maps/Vestige.evmap';
+  S.set('mapRotation', savedRot + ',' + other, 'test');
   const gen2 = srv.match.mapGeneration;
   srv.startNewRound(sessions);
+  ok('a map the server has not loaded yet is NOT changed to', srv.match.mapGeneration === gen2, String(srv.match.mapGeneration));
+  await srv.prepareNextMap();   // (at a round's end the server does this itself)
+  const worldBefore = bpwWorld();
+  srv.startNewRound(sessions);
+  ok("the SERVER's own collision world changes with the clients' map", bpwWorld() !== worldBefore);
+  ok('and clients are told that map', srv.match.mapUrlOverride === other, String(srv.match.mapUrlOverride));
   ok('a multi-map rotation DOES advance and bump the generation',
     srv.match.mapGeneration === gen2 + 1, gen2 + ' -> ' + srv.match.mapGeneration);
   ok('and every client is flagged for a full re-bootstrap on a real map change',
@@ -158,15 +168,14 @@ console.log('\n── map cycle on round start ──');
   ok('opcode 15 carries the map URL to load', typeof readOp(body, 15) === 'string'
     && String(readOp(body, 15)).endsWith('.evmap'), String(readOp(body, 15)));
 
-  // The rotation must stay on maps the SERVER can actually simulate. Its physics world is built
-  // from default_map.evmap; rotating the client elsewhere would desync everyone completely.
-  ok('the default rotation is Bishop only (server physics is Bishop-only)',
+  ok('the default rotation is Bishop only',
     String(S.get('mapRotation')).split(',').length === 1
     && String(S.get('mapRotation')).includes('Bishop'), String(S.get('mapRotation')));
 }
 
 console.log('\n── kill attribution ──');
 {
+  S.set('spawnProtectTicks', 0, 'test');   // (the physics world is loaded by now: players spawn protected)
   const killer = srv.createPlayerSimState({ x: 0, y: 2, z: 0, yaw: 0 }, 'k');
   const victim = srv.createPlayerSimState({ x: 5, y: 2, z: 0, yaw: 0 }, 'v');
   srv.applyDamage(victim, 999, killer);
@@ -463,3 +472,4 @@ console.log('\n── round restart must FULLY re-bootstrap every client ──'
 console.log('\n' + '─'.repeat(60));
 console.log(`${pass + fail} assertions: ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
+})();

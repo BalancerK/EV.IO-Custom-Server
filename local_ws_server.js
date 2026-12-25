@@ -1482,17 +1482,14 @@ let ROUND_END_GAMEMODE = S.define({
 // id — the loader fires when it differs from the last loaded value, and predictState returns null
 // meanwhile) and send the new URL in Qsj9eqq (opcode 15).
 //
-// !! HARD CONSTRAINT: the SERVER's collision world is Bishop-only (physics_world.js parses
-// default_map.evmap). Rotating the CLIENT onto another map while the server still simulates Bishop
-// geometry would desync every player completely — they would fall through floors and walk through
-// walls. So the default rotation is Bishop alone. Add a map here only after building its collision
-// data server-side.
+// The server's own collision world changes with it (advanceMap, _setMap): a map that is not loaded by the end of
+// the scoreboard, or not known (map_loader's list), is not changed to.
 let MAP_ROTATION = S.define({
   key: "mapRotation", env: "EVIO_MAP_ROTATION", type: "string",
   def: "https://ev.io/sites/default/files/maps/HUT8Bishop.evmap",
   category: "Gameplay", label: "Map rotation (comma-separated .evmap URLs)",
-  desc: "Cycled at each round start. DEFAULT IS BISHOP ONLY because the server's physics world is "
-      + "built from default_map.evmap — adding a map the server cannot simulate desyncs everyone.",
+  desc: "Cycled at each round start. One map: no change. Each must be in the map list; the next one is "
+      + "loaded during the scoreboard.",
 }, (v) => { MAP_ROTATION = v; });
 
 // The map chosen from the dashboard, remembered across restarts. switchMap() writes this on every
@@ -5586,6 +5583,12 @@ function isIntermission() {
 function intermissionFreezeTicks() {
   return (INTERMISSION_FREEZE && isIntermission()) ? 1 : 0;
 }
+// What the freeze looks like on the wire (opcode 168). After a match (state 1) and between sub-rounds (state 2)
+// the client stops by itself, and official servers leave deadCounter at 0 and everyone at their last speed (every
+// recorded match end). Only the other held states (the wait before a round) need the player's own copy marked.
+function wireFreezeTicks() {
+  return match.gameMode === 1 || match.gameMode === 2 ? 0 : intermissionFreezeTicks();
+}
 
 // Spawn-time counter reset, mirroring the two places the client does it: bundle :34385 (Q1nrrt6 = 0,
 // Qalaptp = Qt2pzu8) and :34394 (Qett9p1 = 0, alongside full health).
@@ -9247,8 +9250,9 @@ function processBufferedTick(session, globalTick, sessions) {
       // means their body's position is not what they are looking through anyway.
       if (intermissionFreezeTicks() > 0) {
         for (const frame of batch.frames) foldInputFrameIntoSim(playerState, frame);
-        if (playerState.velocity) { playerState.velocity.x = 0; playerState.velocity.y = 0; playerState.velocity.z = 0; }
-        if (playerState._ps && playerState._ps.Qyaswvo) {
+        const stop = wireFreezeTicks() > 0;   // else their last speed stays, as official (the next round respawns)
+        if (stop && playerState.velocity) { playerState.velocity.x = 0; playerState.velocity.y = 0; playerState.velocity.z = 0; }
+        if (stop && playerState._ps && playerState._ps.Qyaswvo) {
           playerState._ps.Qyaswvo.x = 0; playerState._ps.Qyaswvo.y = 0; playerState._ps.Qyaswvo.z = 0;
         }
         recordPositionSnapshot(session, globalTick);
@@ -9543,6 +9547,12 @@ function _integrateWithExtractedPhysics(playerState, serverTick, explicitFrames)
           `t=${serverTick} fired=${playerState._firingThisTick?1:0} atc=${ps.Qezh4wz} pitchOff=${(ps.Qd0yy90||0).toFixed(4)} ammo=${playerState.gunAmmo} reload=${playerState.reloadTicks||0} | sprint=${ps.Q2xg3ev?1:0} crouch=${ps.Q2r3ysn?1:0} grnd=${ps.Q9t2fit?1:0} vy=${ps.Qyaswvo.y.toFixed(2)}\n`);
       } catch (e) {}
     }
+    // Weapon switching, BEFORE the movement as in the client's PlayerState.tick: the tick of a switch already
+    // walks at the new weapon's speed and by its sprint and zoom rules.
+    processWeaponSwitch(playerState, curHeld, newlyPressed);
+    // Re-sync the weapon onto the physics state: the copy at the top of this tick ran BEFORE the switch.
+    // Also leaves ps consistent with what opcode 127 emits, which is what test:fields asserts.
+    if (Number.isFinite(playerState.equippedWeaponId)) ps.Qslw9vf = playerState.equippedWeaponId;
     if (SUBFRAME_MOVE && rawInputFrames.length > 0) {
       // Per-sub-frame movement (matches the LIVE client, for echo=-1 peer parity). Strip per-frame
       // lookDelta (index 3) so look stays at the folded end-of-tick yaw set above — isolates the
@@ -9576,13 +9586,6 @@ function _integrateWithExtractedPhysics(playerState, serverTick, explicitFrames)
     if (_brCfg) phys.updateCanUseGlideNow(gs, ps, _wasGrounded, _brCfg, WEAPON_DB);
     else ps.Qf62txz = false;
 
-    // Weapon switching uses the same merged held/pressed action sets as movement.
-    processWeaponSwitch(playerState, curHeld, newlyPressed);
-    // Re-sync the weapon onto the physics state: the copy at the top of this tick ran BEFORE the
-    // switch, so without this ps.Qslw9vf trails the mirror by a tick and g() would evaluate the next
-    // tick's weapon-dependent rules (noSprint, speed, zoom) against the weapon we just put away.
-    // Also leaves ps consistent with what opcode 127 emits, which is what test:fields asserts.
-    if (Number.isFinite(playerState.equippedWeaponId)) ps.Qslw9vf = playerState.equippedWeaponId;
     // Active-ability (grenade) cast — reset the one-tick flag (g() does this each tick),
     // then cast on a grenade key release. Drains abilityTimer1 (Qctsdxf); see processGrenadeCast.
     playerState.justUsedActiveAbility = false;
@@ -10661,6 +10664,11 @@ function appendPlayerTickBody(body, playerId, playerState = createPlayerSimState
       // `0 === actionTickCounter` (:51539) and the fire pose likewise (:48137). Hardcoding 9999
       // meant peers took damage from an idle-looking, never-swinging model.
       146, Number.isFinite(playerState.actionTickCounter) ? playerState.actionTickCounter : 9999,
+      // 147 ticksSinceLastBurst, 148 ticksSinceLastMove: to the player themselves, as official. The client
+      // counts them on by one a packet; left out, its copy drifted, and a correction took it: the spread of
+      // the next shots (which reads ticksSinceLastMove) then differed from the server's.
+      ...(forPeer ? [] : [147, Number.isFinite(_psOf(playerState).Qwx5aeh) ? _psOf(playerState).Qwx5aeh : 9999,
+        148, Number.isFinite(_psOf(playerState).Qezdgca) ? _psOf(playerState).Qezdgca : 9999]),
       // 149 Qezbnmf — ticks since the last jump. Was hardcoded 9999, so it was never 0 and peers
       // never showed a jump puff.
       149, Number.isFinite(playerState.jumpTick) ? playerState.jumpTick : 9999,
@@ -10713,7 +10721,7 @@ function appendPlayerTickBody(body, playerId, playerState = createPlayerSimState
         // Only in the player's own copy: it holds their prediction. In the others' it would say "dead", and the
         // client's winner camera (living players, deadCounter 0, the best score) could only ever pick yourself.
         // Official servers send 0 for everyone alive at the end of a match.
-        forPeer ? 0 : intermissionFreezeTicks(),
+        forPeer ? 0 : wireFreezeTicks(),
       ),
       // 170-176: lastHitInfo — emitted ONLY the tick a player is hit (then cleared after broadcast),
       // so every client shows the victim's damage-direction indicator + hit reaction. Strict
@@ -10779,6 +10787,8 @@ function appendPlayerTickBody(body, playerId, playerState = createPlayerSimState
       // pinned it high so the blind formula `energyCharge - 0.01*Qwv47ix` was always ≤ 0,
       // meaning the white screen could never appear). Reset to 0 on flash detonation, then
       // incremented each tick to fade the blind.
+      // 189 lastBounceGroundStrength: how hard that landing was (the camera's dip).
+      189, round(_psOf(playerState).Qv1setn || 0, 6),
       // 190 Qd2e7ku — ticks since a hard landing (touching down with vy < -0.2). Drives a landing
       // effect phased on (Qd2e7ku + partialTick) / 20 (:53326). The client resets it inside its own
       // movement step, which it never runs for PEERS, so peers never showed the landing effect.
@@ -10794,11 +10804,6 @@ function appendPlayerTickBody(body, playerId, playerState = createPlayerSimState
       // respawning peer was always interpolated and visibly slid across the map from their death
       // spot to their spawn point.
       196, Number.isFinite(_psOf(playerState).Qett9p1) ? _psOf(playerState).Qett9p1 : 0,
-      // 147 Qwx5aeh (burst-fire window) and 148 Qezdgca (ticks since the player last moved, which
-      // feeds movement spread at :43989) are deliberately absent. Both are reset by paths the CLIENT
-      // simulates for itself and we do not own server-side — we have no burst-fire implementation at
-      // all — so putting our value on the wire would overwrite a correct client value with a wrong
-      // one. They are advanced in integratePlayerSim purely so our copy is not frozen.
       197, Math.max(0, Number.isFinite(playerState.qwv47ix) ? playerState.qwv47ix : 0),
       // 198: energyCharge = flash-blind intensity. flashWhiteDiv.opacity = 0.5*max(energyCharge
       // - 0.01*Qwv47ix, 0)^2. Server-authoritative (the client's own flash detection never
@@ -11685,17 +11690,33 @@ function currentMapAmbient() {
 // canSendInput=false / isGameActive=false, sends signal 4, and has to re-init its renderer. That
 // teardown is what left peers invisible and shooting dead after every round. A same-map round
 // restart needs no reload — the server already respawns everyone and resets stats.
-function advanceMap() {
+//
+// The server changes with them: the next map is loaded while the scoreboard shows (prepareNextMap), and only a
+// loaded one is changed to. It used to send the clients the next map and go on simulating the old one's walls.
+let _nextMap = null;   // { url, loaded }
+function _nextRotationUrl() {
   const rot = mapRotation();
-  if (rot.length <= 1) return false;          // single map: no reload, no teardown
-  match.mapIndex = (match.mapIndex + 1) % rot.length;
-  match.mapGeneration += 1;
-  // The rotation overrides an admin pick, so its title/art must go with it.
-  match.mapUrlOverride = null;
+  return rot.length > 1 ? rot[(match.mapIndex + 1) % rot.length] : null;
+}
+function prepareNextMap() {
+  const url = _nextRotationUrl();
+  if (!url) return null;
+  if (_nextMap && _nextMap.url === url) return _nextMap.done;
+  const mine = _nextMap = { url, loaded: null };
+  return mine.done = Promise.resolve().then(() => mapLoader.loadMap(url)).then((loaded) => { mine.loaded = loaded; }, (e) => {
+    if (_nextMap === mine) _nextMap = null;   // tried again at the next round's end
+    console.error(`[evio-local] map rotation: ${url} could not be loaded (${(e && e.message) || e}) — staying on this map`);
+  });
+}
+function advanceMap() {
+  const url = _nextRotationUrl();
+  if (!url) return false;                     // single map: no reload, no teardown
+  const ready = _nextMap && _nextMap.url === url ? _nextMap.loaded : null;
+  if (!ready) { prepareNextMap(); return false; }   // still loading: another round here
+  _nextMap = null;
+  match.mapIndex = (match.mapIndex + 1) % mapRotation().length;
+  _setMap(ready);
   mapLoader.clearTestMap();
-  const next = mapLoader.findMap(currentMapUrl());
-  match.mapTitle = next ? next.title : "Bishop";
-  match.mapThumbUrl = next ? next.thumbUrl : null;
   return true;
 }
 
@@ -11795,6 +11816,20 @@ async function loadTestMap(sessions, bytes, name) {
 // The part of a map change shared by catalogue and test maps: swap the collision world, announce
 // the new map to clients (generation bump) and put everyone on its spawns.
 function applyLoadedMap(sessions, loaded) {
+  _setMap(loaded);
+  // Entities are positioned in the OLD geometry — a mine floating where a wall used to be is at
+  // best confusing and at worst still lethal. Drop them with the world they belonged to.
+  clearAllEntities("map switch");
+  // Re-seat everyone on the NEW map. Deliberately NOT startNewRound: that advances the ROTATION
+  // (double-stepping the map) and, for a single-map rotation, would report "no change" and skip
+  // the re-bootstrap entirely — which is what left players frozen after a switch.
+  respawnAll(sessions);
+  for (const s of sessions.values()) if (s && s.accepted) resetSessionInputStream(s);
+  match.reintroTicks = 120;
+  resetMatchTimer();
+}
+// The new world itself, for an admin's switch and the rotation.
+function _setMap(loaded) {
   bpw.setActiveWorld({
     world: loaded.world, spawns: loaded.spawns, teleporters: loaded.teleporters,
     navmesh: loaded.navmesh, pickupPoints: loaded.pickupPoints, objectivePoints: loaded.objectivePoints, bombSites: loaded.bombSites, brCircle: loaded.brCircle,
@@ -11805,22 +11840,12 @@ function applyLoadedMap(sessions, loaded) {
   match.mapTitle = loaded.map.title;
   match.mapThumbUrl = loaded.map.thumbUrl || null;
   match.teleporterUseTicks = [];
-  // Entities are positioned in the OLD geometry — a mine floating where a wall used to be is at
-  // best confusing and at worst still lethal. Drop them with the world they belonged to.
-  clearAllEntities("map switch");
-  // Same reasoning: the OLD map's pickup points/state mean nothing on the new geometry (different
+  // The OLD map's pickup points/state mean nothing on the new geometry (different
   // count, different positions) — drop and rebuild fresh rather than carry stale cooldowns over.
   // No separate bootstrap queue to clear: buildWeaponPickupBlock resends the FULL live state to
   // every recipient every tick (see its header comment), so the new state simply appears next tick.
   _resetPickupState();
   match.mapGeneration += 1;          // triggers the client-side reload + teardown
-  // Re-seat everyone on the NEW map. Deliberately NOT startNewRound: that advances the ROTATION
-  // (double-stepping the map) and, for a single-map rotation, would report "no change" and skip
-  // the re-bootstrap entirely — which is what left players frozen after a switch.
-  respawnAll(sessions);
-  for (const s of sessions.values()) if (s && s.accepted) resetSessionInputStream(s);
-  match.reintroTicks = 120;
-  resetMatchTimer();
 }
 
 // Reset every player for a fresh start: stats cleared, alive, full ammo, seated on the ACTIVE map's
@@ -11889,6 +11914,9 @@ function startNewRound(sessions) {
   if (isInfection()) dealInfection(sessions);
   else if (isTeamMode()) reshuffleTeams(sessions);
   resetMatchTimer();
+  // Cycle the map only at a ROUND boundary (an admin map switch does its own thing), and before the
+  // respawn: everyone is seated on the new map's spawns.
+  const changed = advanceMap();
   respawnAll(sessions);
   // Survival: clear every session's out-state and reset the wave clock — a new round is a fresh
   // run regardless of how the last one ended (timer or wipe). Harmless no-op in deathmatch
@@ -11913,8 +11941,6 @@ function startNewRound(sessions) {
   // coordinates that no longer meant anything. A round is a fresh start for scores and positions; it
   // has to be one for the things people left lying around too.
   clearAllEntities("round start");
-  // Cycle the map only at a ROUND boundary. An admin map switch does its own thing.
-  const changed = advanceMap();
   if (changed) {
     // A real map change tears the client down (see advanceMap). Every client then needs a COMPLETE
     // first-spawn body — a movement tick body has no weapon/stats/identity and cannot rebuild an
@@ -11959,6 +11985,7 @@ function tickMatch(sessions) {
     // Round over: switch to the scoreboard phase. The client hides weapons and shows
     // "Next round in X" derived from (400 + Qpm8qez) / matchDuration.
     match.gameMode = ROUND_END_GAMEMODE;
+    prepareNextMap();
     const board = [...sessions.values()]
       .filter((s) => s && s.accepted && s.playerState)
       .map((s) => `${s.displayName}=${s.playerState.kills || 0}/${s.playerState.deaths || 0}`)
@@ -15847,6 +15874,8 @@ module.exports = {
   framesShowIntent,
   isIntermission,
   intermissionFreezeTicks,
+  wireFreezeTicks,
+  prepareNextMap,
   _sanitizeAbilitySeed,
   refreshMagazineCapacity,
   MAX_ABILITY_SEED_LEN,

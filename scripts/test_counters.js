@@ -21,9 +21,9 @@
  *     of interpolating (:51860). Never reset, every respawn stayed on the lerp branch, so a peer
  *     visibly SLID across the map from where they died to where they respawned.
  *
- * And two that must NOT be emitted even though they drift: Qwx5aeh (147, burst window) and Qezdgca
- * (148, movement spread) are reset by paths the client simulates for itself and we do not implement,
- * so our value would overwrite a correct one with a wrong one.
+ * And two that were once withheld even though they drift: Qwx5aeh (147, burst window) and Qezdgca
+ * (148, movement spread). Both are kept by the server now (its own shots read them), and official sends them
+ * to the player themselves, never to the others.
  *
  * Usage:  node scripts/test_counters.js
  */
@@ -194,17 +194,16 @@ function ascendingViolations(arr, ops) {
       `227@${body.indexOf(227)} 228@${body.indexOf(228)} 229@${body.indexOf(229)}`);
   }
 
-  console.log('\n── 147/148/182 are deliberately withheld ──');
+  console.log('\n── 147/148 go to the player themselves only, 182 is withheld ──');
   {
-    // Emitting a counter whose RESET we do not implement is worse than silence: the client's value is
-    // correct (it simulates its own fire and movement) and ours would overwrite it on reconcile.
     const st = srv.createPlayerSimState();
-    const body = [];
+    st._ps.Qwx5aeh = 7; st._ps.Qezdgca = 3;
+    const body = [], peer = [];
     srv.appendPlayerTickBody(body, 'p1', st);
-    ok('147 (burst window) is not emitted', opVal(body, 147) === undefined,
-      'the server has no burst-fire implementation to reset it');
-    ok('148 (movement spread) is not emitted', opVal(body, 148) === undefined,
-      'the client resets it from its own movement');
+    srv.appendPlayerTickBody(peer, 'p1', st, true);
+    ok('147 (burst window) carries the real value', opVal(body, 147) === 7, String(opVal(body, 147)));
+    ok('148 (movement spread) carries the real value', opVal(body, 148) === 3, String(opVal(body, 148)));
+    ok('neither goes to the others', opVal(peer, 147) === undefined && opVal(peer, 148) === undefined);
     ok('182 (join countdown) is not emitted', opVal(body, 182) === undefined,
       'there is no spectator queue, and -1 cannot drift from -1');
   }
