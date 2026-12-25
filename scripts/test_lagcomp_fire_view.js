@@ -13,7 +13,7 @@
 process.env.EVIO_ADMIN = '0';
 process.env.EVIO_CLICK_TO_PLAY = '0';
 
-const srv = require('../local_ws_server');
+const srv = require(process.env.EVIO_TEST_SERVER || '../local_ws_server');
 const bpw = require('../physics_world');
 
 let pass = 0, fail = 0;
@@ -58,6 +58,26 @@ function ok(desc, cond, detail = '') {
   sp._simClientTick = 51;    // a later played tick that did not fire
   srv.withLagComp(sp, sessions, () => { seen = { ...target.playerState._ps.Qdsukt4 }; });
   ok('rewinds to the newest view (x 39.5)', seen && Math.abs(seen.x - 39.5) < 1e-6, seen ? `x ${seen.x}` : 'no rewind');
+
+  console.log('\n── input out of order or late keeps the ticks its shooter saw ──');
+  // packet: [prevServerTick, ver, currServerTick, ver, clientTick, frames]; 18 = the fire pulse
+  const idle = [1, [[], [], [], [0, 0]]], shot = [0.5, [[18], [18], [], [0, 0]]];
+  const packet = (ct, prev, curr, frame) => [prev, 0, curr, 0, ct, [frame]];
+  const q = mk('q'); q.lastProcessedClientTick = 9;
+  srv.enqueueClientInput(q, packet(10, 100, 101, idle));
+  srv.enqueueClientInput(q, packet(12, 102, 103, idle));
+  srv.enqueueClientInput(q, packet(11, 101, 102, shot));            // overtaken on the way
+  let e = q.inputQueue[1];
+  ok('a packet slotted in between keeps its ticks', e.clientTick === 11 && e.vst === 102 && String(e.fvst) === '102' && String(e.fpvst) === '101', JSON.stringify(e));
+  srv.enqueueClientInput(q, packet(11, 101, 102, idle));            // more of that tick, still behind 12
+  e = q.inputQueue[1];
+  ok('and so does one merged into it', e.frames.length === 2 && String(e.fvst) === '102,102' && String(e.fpvst) === '101,101', JSON.stringify(e));
+  // late: tick 9 is already played, its shot is carried into tick 10, whose own frame saw 100-101
+  srv.enqueueClientInput(q, packet(9, 98, 99, shot));
+  srv.processBufferedTick(q, 200, new Map([['q', q]]));
+  const v = q.playerState;
+  ok('a carried shot stays beside the ticks it was fired in', String(v._simFrameViewTicks) === '99,101' && String(v._simFramePrevViewTicks) === '98,100',
+    `${v._simFramePrevViewTicks} / ${v._simFrameViewTicks}`);
 
   console.log(`\n${pass + fail} assertions: ${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
